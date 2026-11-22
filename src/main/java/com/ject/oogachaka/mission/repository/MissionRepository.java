@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface MissionRepository extends JpaRepository<Mission, Long> {
 
@@ -16,4 +18,12 @@ public interface MissionRepository extends JpaRepository<Mission, Long> {
     Optional<Mission> findForUpdateById(Long id);
 
     List<Mission> findAllByEndAtAndStatusIn(LocalDateTime endAt, Collection<MissionStatus> statuses);
+
+    @Query("""
+        select m from Mission m
+        where m.familyId = :familyId and m.status in :statuses
+          and m.startAt <= :date and m.endAt >= :date
+        order by m.id""")
+    List<Mission> findAllOnDate(@Param("familyId") Long familyId, @Param("statuses") Collection<MissionStatus> statuses,
+                                @Param("date") LocalDateTime date);
 }
