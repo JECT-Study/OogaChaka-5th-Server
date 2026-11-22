@@ -35,4 +35,14 @@ public class UserService {
     public User createChildUser(String nickname, String profileImageUrl) {
         return userRepository.save(User.createChild(nickname, profileImageUrl));
     }
+
+    // 같은 자녀의 미션이 동시에 승인돼도 포인트가 덮어써지지 않도록 DB에서 더한다.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void addPoint(Long userId, long amount) {
+        userRepository.addPoint(userId, amount);
+    }
+
+    public List<User> listUsers(Collection<Long> userIds) {
+        return userRepository.findAllById(userIds);
+    }
 }
