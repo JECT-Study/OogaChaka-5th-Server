@@ -39,6 +39,7 @@ import com.ject.oogachaka.mission.repository.MissionRepository;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -165,17 +166,14 @@ class MissionServiceTest {
         verifyNoInteractions(historyRepository, events);
     }
 
-    // 부모가 공백 사유로 등록을 반려하면 요청 상태를 유지하고 이력이나 이벤트를 남기지 않는다.
+    // 부모가 공백 사유로 등록을 반려하면 미션 잠금 조회 전에 거절하고 이력이나 이벤트를 남기지 않는다.
     @Test
     void 공백인_반려_사유를_거절한다() {
         stubRequester(PARENT, FamilyRole.PARENT);
-        Mission mission = proposal(MISSION, DATE, DATE);
-        stubLockedMission(mission);
 
         assertError(() -> service.decideRegistration(PARENT, MISSION, new MissionDecisionRequest(false, " ")),
             ErrorCode.INVALID_REQUEST);
-        assertThat(mission.getStatus()).isEqualTo(MissionStatus.PROPOSED);
-        verifyNoInteractions(historyRepository, events);
+        verifyNoInteractions(missionRepository, historyRepository, events);
     }
 
     // 다른 가족의 미션 ID로 조회하거나 상태를 바꾸려 하면 두 경우 모두 MISSION_NOT_FOUND를 반환한다.
@@ -313,7 +311,7 @@ class MissionServiceTest {
 
         assertThat(detail.completionImageUrl()).isEqualTo("new.jpg");
         assertThat(detail.completionMessage()).isEqualTo("두 번째");
-        assertThat(detail.completionRequestedAt()).isEqualTo(DATE.atTime(15, 0));
+        assertThat(detail.completionRequestedAt()).isEqualTo(DATE.atTime(15, 0).atZone(ZoneId.systemDefault()).toOffsetDateTime());
         assertThat(detail.rejectionReason()).isEqualTo("사진 보완");
         assertThat(detail.createdBy()).isEqualTo(new MissionUserResponse(CHILD, "차카", FamilyRole.CHILD));
         assertThat(detail.assignedChild()).isEqualTo(detail.createdBy());

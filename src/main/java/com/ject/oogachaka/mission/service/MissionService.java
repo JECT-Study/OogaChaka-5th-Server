@@ -87,8 +87,8 @@ public class MissionService {
     @Transactional
     public MissionResponse decideRegistration(Long userId, Long missionId, MissionDecisionRequest request) {
         Requester requester = getRequester(userId);
-        Mission mission = getFamilyMission(requester, missionId, true);
         validateParentDecision(requester, request);
+        Mission mission = getFamilyMission(requester, missionId, true);
         if (request.approved()) {
             mission.approveRegistration();
             saveHistory(mission, userId, MissionActionType.REGISTRATION_APPROVED, null, null);
@@ -134,8 +134,8 @@ public class MissionService {
     @Transactional
     public MissionResponse decideCompletion(Long userId, Long missionId, MissionDecisionRequest request) {
         Requester requester = getRequester(userId);
-        Mission mission = getFamilyMission(requester, missionId, true);
         validateParentDecision(requester, request);
+        Mission mission = getFamilyMission(requester, missionId, true);
         if (request.approved()) {
             mission.approveCompletion();
             userService.addPoint(mission.getAssignedChildId(), mission.getRewardPoint());
