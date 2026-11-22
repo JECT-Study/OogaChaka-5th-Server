@@ -3,6 +3,7 @@ package com.ject.oogachaka.notification.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
@@ -51,6 +52,19 @@ class MissionDeadlinePushSchedulerTest {
         assertReminder(3L, "10");
         assertReminder(4L, "11");
         verifyNoMoreInteractions(pushService);
+    }
+
+    // 첫 미션의 전송에서 예외가 발생해도 다음 미션의 담당 자녀에게 마감 알림을 보낸다.
+    @Test
+    void 첫_미션_전송이_실패해도_다음_미션의_담당_자녀에게_알림을_보낸다() {
+        Mission first = mission(10L, 3L);
+        Mission second = mission(11L, 4L);
+        when(missionService.listMissionsDueForReminder(any(LocalDate.class))).thenReturn(List.of(first, second));
+        doThrow(new IllegalStateException()).when(pushService).sendToUsers(eq(List.of(3L)), any());
+
+        scheduler.sendDeadlineReminders();
+
+        assertReminder(4L, "11");
     }
 
     private Mission mission(Long missionId, Long childUserId) {
