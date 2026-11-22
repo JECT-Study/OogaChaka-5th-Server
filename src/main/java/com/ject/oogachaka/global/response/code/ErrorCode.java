@@ -32,7 +32,11 @@ public enum ErrorCode {
     INVALID_SCHEDULE_TIME(HttpStatus.BAD_REQUEST, "INVALID_SCHEDULE_TIME", "올바르지 않은 일정 시간입니다."),
 
     FAMILY_ALREADY_JOINED(HttpStatus.CONFLICT, "FAMILY_ALREADY_JOINED", "이미 가족에 속한 사용자입니다."),
-    FAMILY_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_NOT_FOUND", "속한 가족이 없습니다.");
+    FAMILY_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_NOT_FOUND", "속한 가족이 없습니다."),
+    FAMILY_CHILD_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_CHILD_NOT_FOUND", "가족에 자녀가 없습니다."),
+
+    MISSION_NOT_FOUND(HttpStatus.NOT_FOUND, "MISSION_NOT_FOUND", "존재하지 않는 미션입니다."),
+    MISSION_INVALID_STATUS(HttpStatus.CONFLICT, "MISSION_INVALID_STATUS", "현재 미션 상태에서는 할 수 없는 요청입니다.");
 
     private final HttpStatus httpStatus;
     private final String code;

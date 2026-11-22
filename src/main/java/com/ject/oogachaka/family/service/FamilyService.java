@@ -13,6 +13,7 @@ import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -69,5 +70,27 @@ public class FamilyService {
         return FamilyResponse.of(family, members.stream()
             .map(member -> FamilyMemberResponse.of(member, usersByMemberId.get(member.getId())))
             .toList());
+    }
+
+    // 가족 구성원의 역할. 가족에 속하지 않은 사용자(familyMemberId 없음)는 빈 값이다.
+    public Optional<FamilyRole> findFamilyRole(Long familyMemberId) {
+        if (familyMemberId == null) {
+            return Optional.empty();
+        }
+        return familyMemberRepository.findById(familyMemberId).map(FamilyMember::getFamilyRole);
+    }
+
+    // 가족 구성원이 속한 가족 ID. 가족에 속하지 않은 사용자(familyMemberId 없음)는 빈 값이다.
+    public Optional<Long> findFamilyId(Long familyMemberId) {
+        if (familyMemberId == null) {
+            return Optional.empty();
+        }
+        return familyMemberRepository.findById(familyMemberId).map(FamilyMember::getFamilyId);
+    }
+
+    // 가족의 자녀 사용자 ID. MVP는 가족당 자녀 1명이다.
+    public List<Long> listChildUserIds(Long familyId) {
+        List<FamilyMember> children = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, FamilyRole.CHILD);
+        return userService.listUserIdsByFamilyMemberIds(children.stream().map(FamilyMember::getId).toList());
     }
 }
