@@ -1,16 +1,23 @@
 package com.ject.oogachaka.notification.service;
 
 import com.ject.oogachaka.family.service.FamilyService;
+import com.ject.oogachaka.mission.event.MissionCompletionApprovedEvent;
+import com.ject.oogachaka.mission.event.MissionCompletionRejectedEvent;
 import com.ject.oogachaka.mission.event.MissionCompletionRequestedEvent;
+import com.ject.oogachaka.mission.event.MissionCreatedEvent;
+import com.ject.oogachaka.mission.event.MissionRegistrationApprovedEvent;
+import com.ject.oogachaka.mission.event.MissionRegistrationRejectedEvent;
+import com.ject.oogachaka.mission.event.MissionRegistrationRequestedEvent;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
+import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
-/** 미션 관련 푸시. 미션 이벤트마다 메서드를 하나씩 추가한다. */
+/** 미션이 커밋된 뒤 별도 스레드에서 전송해 미션 요청의 응답을 늦추지 않는다. */
 @Component
 @RequiredArgsConstructor
 public class MissionPushListener {
@@ -19,18 +26,59 @@ public class MissionPushListener {
     private final FamilyService familyService;
     private final PushService pushService;
 
-    // 완료 요청이 커밋된 뒤에만 보내고, 전송은 별도 스레드에서 해 요청 응답을 늦추지 않는다.
     @Async("pushExecutor")
     @TransactionalEventListener
     public void onMissionCompletionRequested(MissionCompletionRequestedEvent event) {
-        User child = userService.getUser(event.childUserId());
+        sendToParents(event.childUserId(), nickname ->
+            PushNotification.missionCompletionRequested(nickname, event.missionId(), event.missionTitle()));
+    }
+
+    @Async("pushExecutor")
+    @TransactionalEventListener
+    public void onMissionRegistrationRequested(MissionRegistrationRequestedEvent event) {
+        sendToParents(event.childUserId(), nickname ->
+            PushNotification.missionRegistrationRequested(nickname, event.missionId(), event.missionTitle()));
+    }
+
+    @Async("pushExecutor")
+    @TransactionalEventListener
+    public void onMissionCreated(MissionCreatedEvent event) {
+        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionCreated(event.missionId()));
+    }
+
+    @Async("pushExecutor")
+    @TransactionalEventListener
+    public void onMissionRegistrationApproved(MissionRegistrationApprovedEvent event) {
+        pushService.sendToUsers(List.of(event.childUserId()),
+            PushNotification.missionRegistrationApproved(event.missionId(), event.missionTitle()));
+    }
+
+    @Async("pushExecutor")
+    @TransactionalEventListener
+    public void onMissionRegistrationRejected(MissionRegistrationRejectedEvent event) {
+        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionRegistrationRejected(event.missionId()));
+    }
+
+    @Async("pushExecutor")
+    @TransactionalEventListener
+    public void onMissionCompletionApproved(MissionCompletionApprovedEvent event) {
+        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionCompletionApproved(event.missionId()));
+    }
+
+    @Async("pushExecutor")
+    @TransactionalEventListener
+    public void onMissionCompletionRejected(MissionCompletionRejectedEvent event) {
+        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionCompletionRejected(event.missionId()));
+    }
+
+    private void sendToParents(Long childUserId, Function<String, PushNotification> notification) {
+        User child = userService.getUser(childUserId);
         List<Long> parentUserIds = familyService.listParentUserIds(child.getFamilyMemberId());
 
         if (parentUserIds.isEmpty()) {
             return;
         }
 
-        pushService.sendToUsers(parentUserIds, PushNotification.missionCompletionRequested(
-            child.getNickname(), event.missionId(), event.missionTitle()));
+        pushService.sendToUsers(parentUserIds, notification.apply(child.getNickname()));
     }
 }
