@@ -8,6 +8,8 @@ import com.ject.oogachaka.user.entity.User;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
 
 public record MissionDetailResponse(
     @Schema(description = "미션 ID", example = "10") Long missionId,
@@ -19,10 +21,10 @@ public record MissionDetailResponse(
     @Schema(description = "미션 상태", example = "COMPLETED") MissionStatus status,
     @Schema(description = "생성자", example = "{\"userId\":41,\"nickname\":\"우가\",\"familyRole\":\"PARENT\"}") MissionUserResponse createdBy,
     @Schema(description = "담당 자녀", example = "{\"userId\":42,\"nickname\":\"차카\",\"familyRole\":\"CHILD\"}") MissionUserResponse assignedChild,
-    @Schema(description = "완료 승인 시각", example = "2026-11-22T17:00:00") LocalDateTime completedAt,
+    @Schema(description = "완료 승인 시각 (오프셋 포함)", example = "2026-11-22T08:00:00Z") OffsetDateTime completedAt,
     @Schema(description = "최근 인증 사진 URL", example = "https://example.com/book.jpg") String completionImageUrl,
     @Schema(description = "최근 인증 메시지", example = "책을 다 읽었어요.") String completionMessage,
-    @Schema(description = "최근 인증 요청 시각", example = "2026-11-22T16:00:00") LocalDateTime completionRequestedAt,
+    @Schema(description = "최근 인증 요청 시각 (오프셋 포함)", example = "2026-11-22T07:00:00Z") OffsetDateTime completionRequestedAt,
     @Schema(description = "가장 최근 등록 또는 인증 반려 사유", example = "사진을 다시 찍어 주세요.") String rejectionReason) {
 
     public static MissionDetailResponse of(Mission mission, User creator, User child, MissionHistory completion,
@@ -32,8 +34,13 @@ public record MissionDetailResponse(
         return new MissionDetailResponse(mission.getId(), mission.getTitle(), mission.getContent(),
             mission.getStartDate(), mission.getEndDate(), mission.getRewardPoint(), mission.getStatus(),
             MissionUserResponse.of(creator, creatorRole), MissionUserResponse.of(child, FamilyRole.CHILD),
-            mission.getCompletedAt(), completion == null ? null : completion.getImageUrl(),
-            completion == null ? null : completion.getMessage(), completion == null ? null : completion.getCreatedAt(),
-            rejectionReason);
+            toOffsetDateTime(mission.getCompletedAt()), completion == null ? null : completion.getImageUrl(),
+            completion == null ? null : completion.getMessage(),
+            completion == null ? null : toOffsetDateTime(completion.getCreatedAt()), rejectionReason);
+    }
+
+    // 앱이 현지 시각으로 변환할 수 있도록 저장 기준인 서버 JVM 시간대의 오프셋을 붙인다.
+    private static OffsetDateTime toOffsetDateTime(LocalDateTime value) {
+        return value == null ? null : value.atZone(ZoneId.systemDefault()).toOffsetDateTime();
     }
 }
