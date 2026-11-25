@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.exception.GlobalExceptionHandler;
+import com.ject.oogachaka.global.response.ApiResponseStatusAdvice;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.mission.dto.MissionCreateRequest;
 import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
@@ -47,7 +48,7 @@ class MissionControllerTest {
     void setUp() {
         mvc = MockMvcBuilders.standaloneSetup(new MissionController(service))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
-            .setControllerAdvice(new GlobalExceptionHandler()).build();
+            .setControllerAdvice(new GlobalExceptionHandler(), new ApiResponseStatusAdvice()).build();
         SecurityContextHolder.getContext().setAuthentication(
             UsernamePasswordAuthenticationToken.authenticated(7L, null, List.of()));
     }
