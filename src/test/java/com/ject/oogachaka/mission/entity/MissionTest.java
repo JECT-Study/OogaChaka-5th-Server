@@ -78,6 +78,24 @@ class MissionTest {
         assertThat(mission.getRewardPoint()).isEqualTo(20);
     }
 
+    // 이틀 전에 요청한 미션을 승인하면 시작일이 승인한 날로 바뀌고,
+    // 종료일이 이미 지난 요청은 INVALID_SCHEDULE_TIME으로 거절해 요청한 날과 승인 대기 상태를 그대로 둔다.
+    @Test
+    void 등록을_승인하면_시작일이_승인한_날이_되고_종료일이_지난_요청은_승인할_수_없다() {
+        Mission mission = Mission.propose(1L, 3L, "책 읽기", "한 권 읽기", START_DATE, END_DATE, 10);
+        mission.approveRegistration(END_DATE);
+
+        assertThat(mission.getStatus()).isEqualTo(MissionStatus.TODO);
+        assertThat(mission.getStartDate()).isEqualTo(END_DATE);
+
+        Mission expired = Mission.propose(1L, 3L, "책 읽기", "한 권 읽기", START_DATE, END_DATE, 10);
+        assertThatThrownBy(() -> expired.approveRegistration(END_DATE.plusDays(1)))
+            .isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_SCHEDULE_TIME));
+        assertThat(expired.getStatus()).isEqualTo(MissionStatus.PROPOSED);
+        assertThat(expired.getStartDate()).isEqualTo(START_DATE);
+    }
+
     private Mission createMission() {
         return Mission.create(1L, 2L, 3L, "책 읽기", "한 권 읽기", START_DATE, END_DATE, 10);
     }

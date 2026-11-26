@@ -14,7 +14,6 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
-import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -63,19 +62,19 @@ public class MissionController implements MissionControllerDocs {
 
     @GetMapping("/summary")
     public ApiResponse<MissionSummaryResponse> getMissionSummary(@AuthenticationPrincipal Long userId,
-        @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        @RequestParam LocalDate date) {
         return ApiResponse.success(missionService.getMissionSummary(userId, date));
     }
 
     @GetMapping
     public ApiResponse<List<MissionResponse>> listMissions(@AuthenticationPrincipal Long userId,
-        @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        @RequestParam LocalDate date) {
         return ApiResponse.success(missionService.listMissions(userId, date));
     }
 
     @GetMapping("/registration-requests")
     public ApiResponse<List<MissionResponse>> listRegistrationRequests(@AuthenticationPrincipal Long userId,
-        @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate date) {
+        @RequestParam(required = false) LocalDate date) {
         return ApiResponse.success(missionService.listRegistrationRequests(userId, date));
     }
 

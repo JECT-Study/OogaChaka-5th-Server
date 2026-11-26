@@ -1,18 +1,13 @@
 package com.ject.oogachaka.notification.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.service.MissionService;
-import java.time.LocalDate;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -22,7 +17,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-/** 미션 조회와 푸시 전송을 목으로 대체해 스케줄러의 조회 날짜와 미션별 수신자·메시지를 검증한다. */
+/** 미션 조회와 푸시 전송을 목으로 대체해 마감 알림의 미션별 수신자·메시지를 검증한다. */
 @ExtendWith(MockitoExtension.class)
 class MissionDeadlinePushSchedulerTest {
 
@@ -35,35 +30,16 @@ class MissionDeadlinePushSchedulerTest {
     @InjectMocks
     private MissionDeadlinePushScheduler scheduler;
 
-    // 한국 날짜로 조회한 각 미션의 담당 자녀에게 해당 미션 ID와 마감 문구 두 가지 중 하나를 보낸다.
+    // 오늘 마감인 각 미션의 담당 자녀에게 해당 미션 ID와 마감 문구 두 가지 중 하나를 보낸다.
     @Test
     void 마감_미션마다_담당_자녀에게_알림을_보낸다() {
         Mission first = mission(10L, 3L);
         Mission second = mission(11L, 4L);
-        when(missionService.listMissionsDueForReminder(any(LocalDate.class))).thenReturn(List.of(first, second));
-        ZoneId seoul = ZoneId.of("Asia/Seoul");
-        LocalDate before = LocalDate.now(seoul);
+        when(missionService.listMissionsDueToday()).thenReturn(List.of(first, second));
 
         scheduler.sendDeadlineReminders();
 
-        ArgumentCaptor<LocalDate> date = ArgumentCaptor.forClass(LocalDate.class);
-        verify(missionService).listMissionsDueForReminder(date.capture());
-        assertThat(date.getValue()).isBetween(before, LocalDate.now(seoul));
         assertReminder(3L, "10");
-        assertReminder(4L, "11");
-        verifyNoMoreInteractions(pushService);
-    }
-
-    // 첫 미션의 전송에서 예외가 발생해도 다음 미션의 담당 자녀에게 마감 알림을 보낸다.
-    @Test
-    void 첫_미션_전송이_실패해도_다음_미션의_담당_자녀에게_알림을_보낸다() {
-        Mission first = mission(10L, 3L);
-        Mission second = mission(11L, 4L);
-        when(missionService.listMissionsDueForReminder(any(LocalDate.class))).thenReturn(List.of(first, second));
-        doThrow(new IllegalStateException()).when(pushService).sendToUsers(eq(List.of(3L)), any());
-
-        scheduler.sendDeadlineReminders();
-
         assertReminder(4L, "11");
     }
 

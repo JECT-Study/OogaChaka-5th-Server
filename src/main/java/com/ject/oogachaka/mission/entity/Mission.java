@@ -22,7 +22,10 @@ import lombok.NoArgsConstructor;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
 
-/** 미션. 기간은 날짜 단위이므로 start_at과 end_at에는 각각 시작일과 종료일의 0시를 저장한다. */
+/**
+ * 미션. 기간은 날짜 단위이므로 start_at과 end_at에는 각각 시작일과 종료일의 0시를 저장한다.
+ * 시작일은 부모가 만든 날이다. 자녀가 요청한 미션은 승인 전까지 요청한 날을 두었다가 승인한 날로 확정한다.
+ */
 @Getter
 @Entity
 @Builder(access = AccessLevel.PRIVATE)
@@ -95,8 +98,10 @@ public class Mission extends BaseTimeEntity {
         return endAt.toLocalDate();
     }
 
-    public void approveRegistration() {
+    public void approveRegistration(LocalDate startDate) {
         validateStatus(MissionStatus.PROPOSED);
+        validatePeriod(startDate, getEndDate());
+        startAt = startDate.atStartOfDay();
         status = MissionStatus.TODO;
     }
 

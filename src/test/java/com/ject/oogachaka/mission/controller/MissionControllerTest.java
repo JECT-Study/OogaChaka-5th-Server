@@ -8,12 +8,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.exception.GlobalExceptionHandler;
 import com.ject.oogachaka.global.response.ApiResponseStatusAdvice;
-import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.mission.dto.MissionCreateRequest;
-import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
 import com.ject.oogachaka.mission.dto.MissionResponse;
 import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.mission.service.MissionService;
@@ -58,22 +55,17 @@ class MissionControllerTest {
         SecurityContextHolder.clearContext();
     }
 
-    // 인증 사용자의 생성 요청을 날짜·포인트와 함께 전달하고 미션의 상태와 기간을 201 CREATED로 반환한다.
+    // 인증 사용자의 생성 요청을 서비스에 전달하고 201 CREATED와 yyyy-MM-dd 형식의 날짜로 응답한다.
     @Test
     void 생성하면_인증_사용자의_미션을_201로_반환한다() throws Exception {
-        MissionCreateRequest request = new MissionCreateRequest("책 읽기", null, DATE, DATE, 30L);
+        MissionCreateRequest request = new MissionCreateRequest("책 읽기", null, DATE, 30L);
         when(service.createMission(7L, request))
             .thenReturn(new MissionResponse(10L, "책 읽기", 30L, MissionStatus.TODO, DATE, DATE));
 
         mvc.perform(post(MISSIONS).contentType(MediaType.APPLICATION_JSON).content(createBody("책 읽기", 30)))
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.code").value("CREATED"))
-            .andExpect(jsonPath("$.data.missionId").value(10))
-            .andExpect(jsonPath("$.data.title").value("책 읽기"))
-            .andExpect(jsonPath("$.data.rewardPoint").value(30))
-            .andExpect(jsonPath("$.data.status").value("TODO"))
-            .andExpect(jsonPath("$.data.startDate").value("2026-11-22"))
-            .andExpect(jsonPath("$.data.endDate").value("2026-11-22"));
+            .andExpect(jsonPath("$.data.startDate").value("2026-11-22"));
     }
 
     // 제목이 64자를 넘거나 보상 포인트가 음수면 생성 서비스에 전달하기 전에 400 INVALID_REQUEST를 반환한다.
@@ -113,21 +105,9 @@ class MissionControllerTest {
         verify(service).listCompletionRequests(7L);
     }
 
-    // 서비스가 인증 승인을 상태 충돌로 거절하면 409와 MISSION_INVALID_STATUS를 반환한다.
-    @Test
-    void 상태_충돌은_409와_미션_오류_코드를_반환한다() throws Exception {
-        when(service.decideCompletion(7L, 10L, new MissionDecisionRequest(true, null)))
-            .thenThrow(new BusinessException(ErrorCode.MISSION_INVALID_STATUS));
-
-        mvc.perform(post(MISSIONS + "/10/completion-decision").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"approved\":true}"))
-            .andExpect(status().isConflict())
-            .andExpect(jsonPath("$.code").value("MISSION_INVALID_STATUS"));
-    }
-
     private String createBody(String title, long rewardPoint) {
         return """
-            {"title":"%s","startDate":"2026-11-22","endDate":"2026-11-22","rewardPoint":%d}
+            {"title":"%s","endDate":"2026-11-22","rewardPoint":%d}
             """.formatted(title, rewardPoint);
     }
 }

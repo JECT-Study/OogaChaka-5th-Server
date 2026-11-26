@@ -33,5 +33,5 @@ public interface AuthControllerDocs {
     @Operation(summary = "로그아웃",
         description = "이 기기의 refresh를 무효로 만든다. 이미 발급된 access는 만료 시각까지 유효하다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
-    ApiResponse<Void> logout(@Parameter(hidden = true) Long userId, RefreshTokenRequest request);
+    ApiResponse<Void> logout(Long userId, RefreshTokenRequest request);
 }
