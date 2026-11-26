@@ -10,7 +10,7 @@ public record MissionResponse(
     @Schema(description = "미션 제목", example = "책 한 권 읽기") String title,
     @Schema(description = "완료 보상 포인트", example = "100") long rewardPoint,
     @Schema(description = "미션 상태", example = "TODO") MissionStatus status,
-    @Schema(description = "시작일", example = "2026-11-22") LocalDate startDate,
+    @Schema(description = "시작일. 자녀가 요청한 미션은 승인 전에는 요청한 날, 승인 후에는 승인한 날", example = "2026-11-22") LocalDate startDate,
     @Schema(description = "종료일", example = "2026-11-28") LocalDate endDate) {
 
     public static MissionResponse from(Mission mission) {

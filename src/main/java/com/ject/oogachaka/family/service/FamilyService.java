@@ -16,7 +16,6 @@ import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -67,13 +66,7 @@ public class FamilyService {
     }
 
     public FamilyResponse getMyFamily(Long userId) {
-        Long memberId = userService.getUser(userId).getFamilyMemberId();
-        if (memberId == null) {
-            throw new BusinessException(ErrorCode.FAMILY_NOT_FOUND);
-        }
-
-        FamilyMember familyMember = familyMemberRepository.findById(memberId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
+        FamilyMember familyMember = getFamilyMemberByUserId(userId);
         Family family = familyRepository.findById(familyMember.getFamilyId())
             .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
 
@@ -90,25 +83,18 @@ public class FamilyService {
             .toList());
     }
 
-    // 가족 구성원의 역할. 가족에 속하지 않은 사용자(familyMemberId 없음)는 빈 값이다.
-    public Optional<FamilyRole> findFamilyRole(Long familyMemberId) {
-        if (familyMemberId == null) {
-            return Optional.empty();
+    public FamilyMember getFamilyMemberByUserId(Long userId) {
+        Long memberId = userService.getUser(userId).getFamilyMemberId();
+        if (memberId == null) {
+            throw new BusinessException(ErrorCode.FAMILY_NOT_FOUND);
         }
-        return familyMemberRepository.findById(familyMemberId).map(FamilyMember::getFamilyRole);
+        return familyMemberRepository.findById(memberId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
     }
 
-    // 가족 구성원이 속한 가족 ID. 가족에 속하지 않은 사용자(familyMemberId 없음)는 빈 값이다.
-    public Optional<Long> findFamilyId(Long familyMemberId) {
-        if (familyMemberId == null) {
-            return Optional.empty();
-        }
-        return familyMemberRepository.findById(familyMemberId).map(FamilyMember::getFamilyId);
-    }
-
-    // 가족의 자녀 사용자 ID. MVP는 가족당 자녀 1명이다.
-    public List<Long> listChildUserIds(Long familyId) {
-        List<FamilyMember> children = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, FamilyRole.CHILD);
-        return userService.listUserIdsByFamilyMemberIds(children.stream().map(FamilyMember::getId).toList());
+    // 가족을 만들 때 자녀도 함께 만들어서 가족마다 자녀가 한 명 있다.
+    public Long getChildUserId(Long familyId) {
+        FamilyMember child = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, FamilyRole.CHILD).get(0);
+        return userService.listUserIdsByFamilyMemberIds(List.of(child.getId())).get(0);
     }
 }

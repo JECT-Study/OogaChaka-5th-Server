@@ -17,7 +17,10 @@ import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 
-/** 미션이 커밋된 뒤 별도 스레드에서 전송해 미션 요청의 응답을 늦추지 않는다. */
+/**
+ * 미션 상태를 바꾼 트랜잭션이 커밋된 뒤에만 보낸다. 트랜잭션 밖에서 발행한 이벤트는 받지 않는다.
+ * 전송은 별도 스레드에서 해 미션 요청의 응답을 늦추지 않는다.
+ */
 @Component
 @RequiredArgsConstructor
 public class MissionPushListener {

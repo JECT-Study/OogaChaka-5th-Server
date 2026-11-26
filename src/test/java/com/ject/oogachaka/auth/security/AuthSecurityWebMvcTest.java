@@ -125,7 +125,7 @@ class AuthSecurityWebMvcTest {
             .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin", "https://app.example"));
     }
 
-    @Configuration(proxyBeanMethods = false)
+    @Configuration
     @EnableConfigurationProperties(CorsProperties.class)
     static class PropertiesConfig {
     }

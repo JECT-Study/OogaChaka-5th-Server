@@ -74,7 +74,7 @@ class MissionPushTransactionTest {
         }
     }
 
-    @TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration
     @EnableAsync
     @EnableTransactionManagement
     static class TestConfig {

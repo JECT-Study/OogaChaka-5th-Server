@@ -4,7 +4,6 @@ import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionActionType;
 import com.ject.oogachaka.user.entity.User;
 import io.swagger.v3.oas.annotations.media.Schema;
-import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 
@@ -17,11 +16,10 @@ public record MissionHistoryResponse(
     @Schema(description = "행동 시각 (오프셋 포함)", example = "2026-11-22T07:00:00Z") OffsetDateTime createdAt) {
 
     public static MissionHistoryResponse of(MissionHistory history, User actor) {
-        LocalDateTime createdAt = history.getCreatedAt();
         // 앱이 현지 시각으로 변환할 수 있도록 저장 기준인 서버 JVM 시간대의 오프셋을 붙인다.
-        OffsetDateTime createdAtWithOffset = createdAt == null ? null : createdAt.atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime createdAt = history.getCreatedAt().atZone(ZoneId.systemDefault()).toOffsetDateTime();
         return new MissionHistoryResponse(history.getId(), history.getActionType(),
             MissionUserResponse.of(actor, history.getActionType().getActorRole()), history.getMessage(),
-            history.getImageUrl(), createdAtWithOffset);
+            history.getImageUrl(), createdAt);
     }
 }
