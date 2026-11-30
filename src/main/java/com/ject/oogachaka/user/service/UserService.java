@@ -28,19 +28,6 @@ public class UserService {
         return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
     }
 
-    public List<Long> listUserIdsByFamilyMemberIds(Collection<Long> familyMemberIds) {
-        return userRepository.findAllByFamilyMemberIdIn(familyMemberIds).stream().map(User::getId).toList();
-    }
-
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void joinFamily(Long userId, Long familyMemberId) {
-        getUser(userId).joinFamily(familyMemberId);
-    }
-
-    public List<User> listUsersByFamilyMemberIds(Collection<Long> familyMemberIds) {
-        return userRepository.findAllByFamilyMemberIdIn(familyMemberIds);
-    }
-
     // 같은 자녀의 미션이 동시에 승인돼도 포인트가 덮어써지지 않도록 DB에서 더한다.
     @Transactional(propagation = Propagation.MANDATORY)
     public void addPoint(Long userId, long amount) {

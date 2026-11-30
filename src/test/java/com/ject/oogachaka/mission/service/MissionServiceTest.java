@@ -196,7 +196,7 @@ class MissionServiceTest {
         stubRequester(CHILD, FamilyRole.CHILD);
         assertParentDecisionErrors(CHILD, rejection, ErrorCode.FORBIDDEN);
 
-        doReturn(FamilyMember.create(FAMILY, FamilyRole.PARENT))
+        doReturn(FamilyMember.create(FAMILY, PARENT, FamilyRole.PARENT))
             .when(familyService).getFamilyMemberByUserId(PARENT);
         assertParentDecisionErrors(PARENT, rejection, ErrorCode.INVALID_REQUEST);
         assertParentDecisionErrors(PARENT, new MissionDecisionRequest(false, " \t"), ErrorCode.INVALID_REQUEST);
@@ -391,7 +391,7 @@ class MissionServiceTest {
     }
 
     private void stubRequester(Long userId, FamilyRole role) {
-        when(familyService.getFamilyMemberByUserId(userId)).thenReturn(FamilyMember.create(FAMILY, role));
+        when(familyService.getFamilyMemberByUserId(userId)).thenReturn(FamilyMember.create(FAMILY, userId, role));
     }
 
     private User user(Long id, String nickname) {
