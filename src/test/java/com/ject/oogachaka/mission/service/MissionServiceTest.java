@@ -5,8 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.when;
 import com.ject.oogachaka.family.entity.FamilyMember;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
+import com.ject.oogachaka.global.config.TimeConfig;
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.mission.dto.MissionCompletionRequest;
@@ -22,27 +24,23 @@ import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
 import com.ject.oogachaka.mission.dto.MissionDetailResponse;
 import com.ject.oogachaka.mission.dto.MissionHistoryResponse;
 import com.ject.oogachaka.mission.dto.MissionResponse;
+import com.ject.oogachaka.mission.dto.MissionSearchRequest;
 import com.ject.oogachaka.mission.dto.MissionSummaryResponse;
 import com.ject.oogachaka.mission.dto.MissionUserResponse;
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionActionType;
 import com.ject.oogachaka.mission.enums.MissionStatus;
-import com.ject.oogachaka.mission.event.MissionCompletionApprovedEvent;
-import com.ject.oogachaka.mission.event.MissionCompletionRejectedEvent;
-import com.ject.oogachaka.mission.event.MissionCompletionRequestedEvent;
-import com.ject.oogachaka.mission.event.MissionCreatedEvent;
-import com.ject.oogachaka.mission.event.MissionRegistrationApprovedEvent;
-import com.ject.oogachaka.mission.event.MissionRegistrationRejectedEvent;
-import com.ject.oogachaka.mission.event.MissionRegistrationRequestedEvent;
+import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
 import com.ject.oogachaka.mission.repository.MissionRepository;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -51,6 +49,8 @@ import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -68,13 +68,14 @@ class MissionServiceTest {
     private static final Long PARENT = 7L;
     private static final Long CHILD = 8L;
     private static final Long MISSION = 10L;
+    private static final String TITLE = "책 읽기";
     private static final LocalDate DATE = LocalDate.of(2026, 11, 22);
-    private static final MissionCreateRequest REQUEST = new MissionCreateRequest("책 읽기", null, DATE, 30L);
+    private static final MissionCreateRequest REQUEST = new MissionCreateRequest(TITLE, null, DATE, 30L, CHILD);
     private static final MissionDecisionRequest APPROVAL = new MissionDecisionRequest(true, null);
     private static final MissionCompletionRequest PROOF = new MissionCompletionRequest("book.jpg", "다 읽었어요");
-    // 한국 날짜로는 DATE 0시 30분이지만 UTC 날짜로는 전날이다.
+    // 운영 TimeConfig의 시계로 한국 날짜는 DATE 0시 30분, UTC 날짜는 전날이다.
     private static final Clock KST_DAY_START_CLOCK = Clock.fixed(
-        DATE.atTime(0, 30).atZone(ZoneId.of("Asia/Seoul")).toInstant(), ZoneOffset.UTC);
+        Instant.parse("2026-11-21T15:30:00Z"), new TimeConfig().clock().getZone());
 
     @Mock
     private MissionRepository missionRepository;
@@ -95,12 +96,15 @@ class MissionServiceTest {
             KST_DAY_START_CLOCK);
     }
 
-    // 부모가 만들면 가족의 자녀에게 TODO로 배정하고 부모의 생성 이력과 자녀 대상 이벤트를 남긴다.
-    // 서버 시계의 UTC 날짜가 전날이어도 시작일은 한국 날짜로 만든 날이다.
-    @Test
-    void 부모가_만들면_가족의_자녀에게_배정한다() {
+    // 부모가 고른 같은 가족의 자녀에게 TODO로 배정하고 부모의 생성 이력과 이벤트를 남긴다.
+    // UTC 15시 전후에 한국 날짜가 바뀌는 경계에서도 시작일은 한국 날짜다.
+    @ParameterizedTest
+    @CsvSource({"2026-11-21T14:59:59Z, 2026-11-21", "2026-11-21T15:00:00Z, 2026-11-22"})
+    void 부모가_만들면_한국_날짜로_고른_자녀에게_배정한다(Instant instant, LocalDate expectedStartDate) {
+        service = new MissionService(missionRepository, historyRepository, userService, familyService, events,
+            Clock.fixed(instant, new TimeConfig().clock().getZone()));
         stubRequester(PARENT, FamilyRole.PARENT);
-        when(familyService.getChildUserId(FAMILY)).thenReturn(CHILD);
+        when(familyService.listUserIds(FAMILY, FamilyRole.CHILD)).thenReturn(List.of(CHILD));
         stubMissionSave();
 
         assertThat(service.createMission(PARENT, REQUEST).status()).isEqualTo(MissionStatus.TODO);
@@ -109,24 +113,38 @@ class MissionServiceTest {
         assertThat(saved.getAssignedChildId()).isEqualTo(CHILD);
         assertThat(saved.getCreatedUserId()).isEqualTo(PARENT);
         assertThat(saved.getFamilyId()).isEqualTo(FAMILY);
-        assertThat(saved.getStartDate()).isEqualTo(DATE);
+        assertThat(saved.getStartDate()).isEqualTo(expectedStartDate);
         verifyHistory(PARENT, MissionActionType.CREATED, null, null);
-        verify(events).publishEvent(new MissionCreatedEvent(MISSION, CHILD));
+        verifyEvent(MissionActionType.CREATED, TITLE);
     }
 
-    // 자녀가 만들면 자신을 담당자로 한 PROPOSED 미션이 되고 등록 요청 이력과 제목을 담은 이벤트를 남긴다.
+    // 부모가 담당 자녀를 빠뜨리거나 같은 가족의 자녀가 아닌 사용자를 고르면 INVALID_REQUEST로 거절하고 아무것도 남기지 않는다.
+    @Test
+    void 부모는_같은_가족의_자녀에게만_미션을_줄_수_있다() {
+        stubRequester(PARENT, FamilyRole.PARENT);
+        when(familyService.listUserIds(FAMILY, FamilyRole.CHILD)).thenReturn(List.of(CHILD));
+
+        assertError(() -> service.createMission(PARENT, new MissionCreateRequest(TITLE, null, DATE, 30L, 99L)),
+            ErrorCode.INVALID_REQUEST);
+        assertError(() -> service.createMission(PARENT, new MissionCreateRequest(TITLE, null, DATE, 30L, null)),
+            ErrorCode.INVALID_REQUEST);
+        verifyNoInteractions(missionRepository, historyRepository, events);
+    }
+
+    // 자녀가 만들면 자신을 담당자로 한 PROPOSED 미션이 되고 등록 요청 이력과 이벤트를 남긴다.
     @Test
     void 자녀가_만들면_자신의_등록_요청이_된다() {
         stubRequester(CHILD, FamilyRole.CHILD);
         stubMissionSave();
 
-        assertThat(service.createMission(CHILD, REQUEST).status()).isEqualTo(MissionStatus.PROPOSED);
+        MissionCreateRequest request = new MissionCreateRequest(TITLE, null, DATE, 30L, 99L);
+        assertThat(service.createMission(CHILD, request).status()).isEqualTo(MissionStatus.PROPOSED);
 
         Mission saved = captureSavedMission();
         assertThat(saved.getCreatedUserId()).isEqualTo(CHILD);
         assertThat(saved.getAssignedChildId()).isEqualTo(CHILD);
         verifyHistory(CHILD, MissionActionType.REGISTRATION_REQUESTED, null, null);
-        verify(events).publishEvent(new MissionRegistrationRequestedEvent(MISSION, CHILD, REQUEST.title()));
+        verifyEvent(MissionActionType.REGISTRATION_REQUESTED, TITLE);
     }
 
     // 부모가 등록을 반려한 뒤 요청한 자녀가 내용을 고치면 새 제목으로 다시 요청되고 부모가 승인할 수 있다.
@@ -136,19 +154,19 @@ class MissionServiceTest {
         stubRequester(CHILD, FamilyRole.CHILD);
         stubLockedMission(proposal(MISSION, DATE, DATE));
         MissionDecisionRequest rejection = new MissionDecisionRequest(false, "분량을 정해 주세요");
-        MissionCreateRequest revised = new MissionCreateRequest("책 한 권 읽기", null, DATE.plusDays(1), 50L);
+        MissionCreateRequest revised = new MissionCreateRequest("책 한 권 읽기", null, DATE.plusDays(1), 50L, null);
 
         assertThat(service.decideRegistration(PARENT, MISSION, rejection).status()).isEqualTo(MissionStatus.PROPOSAL_REJECTED);
         verifyHistory(PARENT, MissionActionType.REGISTRATION_REJECTED, rejection.message(), null);
-        verify(events).publishEvent(new MissionRegistrationRejectedEvent(MISSION, CHILD));
+        verifyEvent(MissionActionType.REGISTRATION_REJECTED, TITLE);
 
         assertThat(service.resubmitRegistration(CHILD, MISSION, revised).status()).isEqualTo(MissionStatus.PROPOSED);
         verifyHistory(CHILD, MissionActionType.REGISTRATION_RESUBMITTED, null, null);
-        verify(events).publishEvent(new MissionRegistrationRequestedEvent(MISSION, CHILD, revised.title()));
+        verifyEvent(MissionActionType.REGISTRATION_RESUBMITTED, revised.title());
 
         assertThat(service.decideRegistration(PARENT, MISSION, APPROVAL).status()).isEqualTo(MissionStatus.TODO);
         verifyHistory(PARENT, MissionActionType.REGISTRATION_APPROVED, null, null);
-        verify(events).publishEvent(new MissionRegistrationApprovedEvent(MISSION, CHILD, revised.title()));
+        verifyEvent(MissionActionType.REGISTRATION_APPROVED, revised.title());
     }
 
     // 자녀는 자기 등록 요청을 승인할 수 없고, 부모는 자녀 대신 등록을 재요청하거나 완료 인증을 보낼 수 없다.
@@ -162,27 +180,34 @@ class MissionServiceTest {
         assertError(() -> service.decideRegistration(CHILD, MISSION, APPROVAL), ErrorCode.FORBIDDEN);
         mission.rejectRegistration();
         assertError(() -> service.resubmitRegistration(PARENT, MISSION, REQUEST), ErrorCode.FORBIDDEN);
-        mission.resubmitRegistration(REQUEST.title(), null, DATE, DATE, 30L);
+        mission.resubmitRegistration(TITLE, null, DATE, DATE, 30L);
         mission.approveRegistration(DATE);
         assertError(() -> service.requestCompletion(PARENT, MISSION, PROOF), ErrorCode.FORBIDDEN);
         verifyNoInteractions(historyRepository, events);
     }
 
-    // 부모가 공백 사유로 등록을 반려하면 미션 잠금 조회 전에 거절하고 이력이나 이벤트를 남기지 않는다.
+    // 두 부모 결정 모두 가족 소속 → 부모 역할 → 반려 사유 순으로 거절하며 미션을 잠그거나 보상·이력·이벤트를 남기지 않는다.
     @Test
-    void 공백인_반려_사유를_거절한다() {
-        stubRequester(PARENT, FamilyRole.PARENT);
+    void 부모_결정의_가족_역할_사유_검사가_잠금보다_먼저다() {
+        MissionDecisionRequest rejection = new MissionDecisionRequest(false, null);
+        when(familyService.getFamilyMemberByUserId(PARENT)).thenThrow(new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
+        assertParentDecisionErrors(PARENT, rejection, ErrorCode.FAMILY_NOT_FOUND);
 
-        assertError(() -> service.decideRegistration(PARENT, MISSION, new MissionDecisionRequest(false, " ")),
-            ErrorCode.INVALID_REQUEST);
-        verifyNoInteractions(missionRepository, historyRepository, events);
+        stubRequester(CHILD, FamilyRole.CHILD);
+        assertParentDecisionErrors(CHILD, rejection, ErrorCode.FORBIDDEN);
+
+        doReturn(FamilyMember.create(FAMILY, FamilyRole.PARENT))
+            .when(familyService).getFamilyMemberByUserId(PARENT);
+        assertParentDecisionErrors(PARENT, rejection, ErrorCode.INVALID_REQUEST);
+        assertParentDecisionErrors(PARENT, new MissionDecisionRequest(false, " \t"), ErrorCode.INVALID_REQUEST);
+        verifyNoInteractions(missionRepository, historyRepository, events, userService);
     }
 
     // 다른 가족의 미션 ID로 조회하거나 상태를 바꾸려 하면 두 경우 모두 MISSION_NOT_FOUND를 반환한다.
     @Test
     void 다른_가족의_미션은_조회하거나_변경할_수_없다() {
         stubRequester(PARENT, FamilyRole.PARENT);
-        Mission mission = Mission.propose(99L, 98L, REQUEST.title(), null, DATE, DATE, 30L);
+        Mission mission = Mission.propose(99L, 98L, TITLE, null, DATE, DATE, 30L);
         when(missionRepository.findById(MISSION)).thenReturn(Optional.of(mission));
         when(missionRepository.findForUpdateById(MISSION)).thenReturn(Optional.of(mission));
 
@@ -202,14 +227,16 @@ class MissionServiceTest {
 
         service.requestCompletion(CHILD, MISSION, PROOF);
         verifyHistory(CHILD, MissionActionType.COMPLETION_REQUESTED, PROOF.message(), PROOF.imageUrl());
+        verifyEvent(MissionActionType.COMPLETION_REQUESTED, TITLE);
+
         assertThat(service.decideCompletion(PARENT, MISSION, rejection).status()).isEqualTo(MissionStatus.REJECTED);
         verifyHistory(PARENT, MissionActionType.COMPLETION_REJECTED, rejection.message(), null);
-        verify(events).publishEvent(new MissionCompletionRejectedEvent(MISSION, CHILD));
+        verifyEvent(MissionActionType.COMPLETION_REJECTED, TITLE);
         verify(userService, never()).addPoint(anyLong(), anyLong());
 
         assertThat(service.requestCompletion(CHILD, MISSION, retry).status()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
         verifyHistory(CHILD, MissionActionType.COMPLETION_RETRIED, retry.message(), retry.imageUrl());
-        verify(events, times(2)).publishEvent(new MissionCompletionRequestedEvent(MISSION, CHILD, REQUEST.title()));
+        verifyEvent(MissionActionType.COMPLETION_RETRIED, TITLE);
     }
 
     // 인증을 승인하면 자녀에게 보상을 지급하고, 완료된 미션에 다시 승인 요청이 들어와도 중복 지급하지 않는다.
@@ -225,7 +252,13 @@ class MissionServiceTest {
 
         verify(userService).addPoint(CHILD, 30L);
         verifyHistory(PARENT, MissionActionType.COMPLETION_APPROVED, null, null);
-        verify(events).publishEvent(new MissionCompletionApprovedEvent(MISSION, CHILD));
+        verifyEvent(MissionActionType.COMPLETION_APPROVED, TITLE);
+        var order = inOrder(familyService, missionRepository, userService, historyRepository, events);
+        order.verify(familyService).getFamilyMemberByUserId(PARENT);
+        order.verify(missionRepository).findForUpdateById(MISSION);
+        order.verify(userService).addPoint(CHILD, 30L);
+        order.verify(historyRepository).save(any(MissionHistory.class));
+        order.verify(events).publishEvent(any(MissionEvent.class));
     }
 
     // 같은 날짜의 목록에는 등록 대기 건이 포함되지만 요약은 등록된 미션만 완료·미완료로 집계한다.
@@ -238,19 +271,32 @@ class MissionServiceTest {
         when(missionRepository.findAllOnDate(FAMILY, Set.of(MissionStatus.TODO, MissionStatus.VERIFICATION_REQUESTED,
             MissionStatus.REJECTED, MissionStatus.COMPLETED), DATE.atStartOfDay()))
             .thenReturn(List.of(todoMission(MISSION), completed));
-
         when(missionRepository.findAllOnDate(FAMILY, Set.of(MissionStatus.PROPOSED, MissionStatus.TODO,
             MissionStatus.VERIFICATION_REQUESTED, MissionStatus.REJECTED, MissionStatus.COMPLETED), DATE.atStartOfDay()))
             .thenReturn(List.of(todoMission(MISSION), proposal(11L, DATE, DATE), completed));
 
-        assertThat(service.listMissions(CHILD, DATE)).extracting(MissionResponse::missionId)
+        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, null))).extracting(MissionResponse::missionId)
+            .containsExactly(MISSION, 11L, 12L);
+        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, List.of()))).extracting(MissionResponse::missionId)
             .containsExactly(MISSION, 11L, 12L);
         assertThat(service.getMissionSummary(CHILD, DATE)).isEqualTo(new MissionSummaryResponse(2, 1, 1));
     }
 
-    // 인증 목록은 이미 처리한 미션을 포함하고 미션 조회 순서가 달라도 마지막 인증 요청이 최근인 순서를 유지한다.
+    // 날짜별 목록에 상태를 보내면 그 상태로만 조회하고, 날짜가 없으면 조회하지 않고 INVALID_REQUEST로 거절한다.
     @Test
-    void 인증_목록은_마지막_인증_요청순으로_반환한다() {
+    void 날짜별_목록은_보낸_상태로_조회하고_날짜가_없으면_거절한다() {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        when(missionRepository.findAllOnDate(FAMILY, List.of(MissionStatus.COMPLETED), DATE.atStartOfDay()))
+            .thenReturn(List.of(todoMission(MISSION)));
+
+        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, List.of(MissionStatus.COMPLETED))))
+            .extracting(MissionResponse::missionId).containsExactly(MISSION);
+        assertError(() -> service.listMissions(CHILD, new MissionSearchRequest(null, List.of())), ErrorCode.INVALID_REQUEST);
+    }
+
+    // 조건 없이 인증 목록을 조회하면 모든 상태·날짜로 조회하고, 미션 조회 순서가 달라도 마지막 인증 요청이 최근인 순서를 유지한다.
+    @Test
+    void 조건_없는_인증_목록은_모든_상태를_마지막_인증_요청순으로_반환한다() {
         stubRequester(PARENT, FamilyRole.PARENT);
         Mission older = todoMission(20L);
         older.requestCompletion();
@@ -258,30 +304,47 @@ class MissionServiceTest {
         newer.requestCompletion();
         newer.approveCompletion();
         List<Long> ids = List.of(10L, 20L);
-        when(historyRepository.findMissionIdsByLatestAction(FAMILY,
-            Set.of(MissionActionType.COMPLETION_RETRIED, MissionActionType.COMPLETION_REQUESTED))).thenReturn(ids);
+        when(historyRepository.findMissionIdsWithActionsOrderByLatestMatchingHistory(FAMILY,
+            Set.of(MissionActionType.COMPLETION_RETRIED, MissionActionType.COMPLETION_REQUESTED),
+            EnumSet.allOf(MissionStatus.class), null)).thenReturn(ids);
         when(missionRepository.findAllById(ids)).thenReturn(List.of(older, newer));
 
-        assertThat(service.listCompletionRequests(PARENT)).extracting(MissionResponse::missionId).containsExactly(10L, 20L);
+        assertThat(service.listCompletionRequests(PARENT, new MissionSearchRequest(null, List.of())))
+            .extracting(MissionResponse::missionId).containsExactly(10L, 20L);
     }
 
-    // 날짜 없는 등록 요청 목록에는 처리한 미션도 포함하고 날짜를 주면 시작일·종료일을 포함한 승인 대기 건만 남는다.
+    // 등록 요청 목록에 날짜와 상태를 주면 그날 0시와 보낸 상태만으로 조회한다.
     @Test
-    void 날짜를_지정하면_기간_내_등록_대기_건만_반환한다() {
+    void 등록_요청_목록은_보낸_날짜와_상태로_조회한다() {
         stubRequester(CHILD, FamilyRole.CHILD);
-        Mission approved = proposal(4L, DATE, DATE);
-        approved.approveRegistration(DATE);
-        List<Long> ids = List.of(4L, 3L, 2L, 1L, 5L);
-        when(historyRepository.findMissionIdsByLatestAction(FAMILY,
-            Set.of(MissionActionType.REGISTRATION_RESUBMITTED, MissionActionType.REGISTRATION_REQUESTED))).thenReturn(ids);
-        when(missionRepository.findAllById(ids)).thenReturn(List.of(proposal(1L, DATE.minusDays(1), DATE),
-            proposal(2L, DATE.plusDays(1), DATE.plusDays(2)), proposal(3L, DATE, DATE.plusDays(1)), approved,
-            proposal(5L, DATE.minusDays(2), DATE.minusDays(1))));
+        when(historyRepository.findMissionIdsWithActionsOrderByLatestMatchingHistory(FAMILY,
+            Set.of(MissionActionType.REGISTRATION_RESUBMITTED, MissionActionType.REGISTRATION_REQUESTED),
+            List.of(MissionStatus.PROPOSED), DATE.atStartOfDay())).thenReturn(List.of(3L));
+        when(missionRepository.findAllById(List.of(3L))).thenReturn(List.of(proposal(3L, DATE, DATE)));
 
-        assertThat(service.listRegistrationRequests(CHILD, null)).extracting(MissionResponse::missionId)
-            .containsExactlyElementsOf(ids);
-        assertThat(service.listRegistrationRequests(CHILD, DATE)).extracting(MissionResponse::missionId)
-            .containsExactly(3L, 1L);
+        assertThat(service.listRegistrationRequests(CHILD, new MissionSearchRequest(DATE, List.of(MissionStatus.PROPOSED))))
+            .extracting(MissionResponse::missionId).containsExactly(3L);
+    }
+
+    // 등록 요청에 날짜만 주거나 빈 상태를 주면 PROPOSED로 제한하지 않는다. 이미 승인·완료된 요청도 해당 행동 이력순에 포함한다.
+    @Test
+    void 등록_요청의_날짜만으로는_대기_상태로_제한하지_않는다() {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        Mission approved = proposal(3L, DATE, DATE);
+        approved.approveRegistration(DATE);
+        Mission completed = proposal(4L, DATE, DATE);
+        completed.approveRegistration(DATE);
+        completed.requestCompletion();
+        completed.approveCompletion();
+        when(historyRepository.findMissionIdsWithActionsOrderByLatestMatchingHistory(FAMILY,
+            Set.of(MissionActionType.REGISTRATION_RESUBMITTED, MissionActionType.REGISTRATION_REQUESTED),
+            EnumSet.allOf(MissionStatus.class), DATE.atStartOfDay())).thenReturn(List.of(4L, 3L));
+        when(missionRepository.findAllById(List.of(4L, 3L))).thenReturn(List.of(approved, completed));
+
+        for (MissionSearchRequest request : List.of(new MissionSearchRequest(DATE, null), new MissionSearchRequest(DATE, List.of()))) {
+            assertThat(service.listRegistrationRequests(CHILD, request)).extracting(MissionResponse::status)
+                .containsExactly(MissionStatus.COMPLETED, MissionStatus.TODO);
+        }
     }
 
     // 등록 반려와 인증 반려 뒤 재도전한 미션은 마지막 인증의 사진·메시지·시각과 마지막 반려 사유를 함께 보여준다.
@@ -310,7 +373,7 @@ class MissionServiceTest {
         assertThat(detail.assignedChild()).isEqualTo(detail.createdBy());
     }
 
-    // 이력의 행동자는 사용자 조회 순서와 관계없이 ID로 닉네임을 맞추고 각 행동의 역할을 표시한다.
+    // 이력의 행동자는 사용자 조회 순서와 관계없이 ID로 닉네임을 맞추고, 담당 자녀면 CHILD 아니면 PARENT로 표시한다.
     @Test
     void 이력순으로_행동자의_닉네임과_역할을_연결한다() {
         stubRequester(CHILD, FamilyRole.CHILD);
@@ -338,13 +401,13 @@ class MissionServiceTest {
     }
 
     private Mission proposal(Long id, LocalDate start, LocalDate end) {
-        Mission mission = Mission.propose(FAMILY, CHILD, REQUEST.title(), null, start, end, 30L);
+        Mission mission = Mission.propose(FAMILY, CHILD, TITLE, null, start, end, 30L);
         ReflectionTestUtils.setField(mission, "id", id);
         return mission;
     }
 
     private Mission todoMission(Long id) {
-        Mission mission = Mission.create(FAMILY, PARENT, CHILD, REQUEST.title(), null, DATE, DATE, 30L);
+        Mission mission = Mission.create(FAMILY, PARENT, CHILD, TITLE, null, DATE, DATE, 30L);
         ReflectionTestUtils.setField(mission, "id", id);
         return mission;
     }
@@ -373,8 +436,17 @@ class MissionServiceTest {
             && Objects.equals(message, history.getMessage()) && Objects.equals(imageUrl, history.getImageUrl())));
     }
 
+    private void verifyEvent(MissionActionType action, String title) {
+        verify(events).publishEvent(new MissionEvent(action, MISSION, FAMILY, CHILD, title));
+    }
+
     private void assertError(ThrowingCallable call, ErrorCode code) {
         assertThatThrownBy(call).isInstanceOfSatisfying(BusinessException.class,
             ex -> assertThat(ex.getErrorCode()).isEqualTo(code));
+    }
+
+    private void assertParentDecisionErrors(Long userId, MissionDecisionRequest request, ErrorCode code) {
+        assertError(() -> service.decideRegistration(userId, MISSION, request), code);
+        assertError(() -> service.decideCompletion(userId, MISSION, request), code);
     }
 }

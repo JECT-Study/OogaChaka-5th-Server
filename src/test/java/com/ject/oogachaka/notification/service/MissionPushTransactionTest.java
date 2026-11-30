@@ -5,7 +5,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.ject.oogachaka.mission.event.MissionCompletionRequestedEvent;
+import com.ject.oogachaka.mission.enums.MissionActionType;
+import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
@@ -27,7 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /** DB 없이 Spring의 실제 이벤트/트랜잭션/Async 프록시가 연결되는 경계를 검증한다. */
 class MissionPushTransactionTest {
 
-    private final MissionCompletionRequestedEvent event = new MissionCompletionRequestedEvent(10L, 3L, "책 읽기");
+    private final MissionEvent event = new MissionEvent(MissionActionType.COMPLETION_REQUESTED, 10L, 5L, 3L, "책 읽기");
 
     // 트랜잭션 안에서 발행한 이벤트는 커밋된 뒤 푸시 전용 스레드에서 처리된다.
     @Test

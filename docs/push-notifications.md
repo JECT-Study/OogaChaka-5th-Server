@@ -46,21 +46,19 @@ Authorization: Bearer <access-token>
 
 ### 미션 서비스 연결 방법
 
-미션 서비스는 상태를 바꾸는 트랜잭션 안에서 해당 이벤트를 발행한다.
+미션 서비스는 상태를 바꿀 때마다 같은 트랜잭션 안에서 이력을 남기고 `MissionEvent` 하나를 발행한다.
+이벤트의 `action`(`MissionActionType`)으로 어떤 변경인지 구분한다.
 
-- 생성 시 `MissionCreatedEvent`를 발행한다.
-- 등록 요청·재요청 시 `MissionRegistrationRequestedEvent`, 승인·반려 시 각각 `MissionRegistrationApprovedEvent`, `MissionRegistrationRejectedEvent`를 발행한다.
-- 완료 인증·재도전 시 `MissionCompletionRequestedEvent`, 승인·반려 시 각각 `MissionCompletionApprovedEvent`, `MissionCompletionRejectedEvent`를 발행한다.
-
-`MissionPushListener`는 커밋된 이벤트만 받아 `pushExecutor`에서 전송한다.
+`MissionPushListener.onMissionEvent`는 커밋된 이벤트만 받아 `pushExecutor`에서 전송한다.
+`action`별로 누구에게 어떤 알림을 보낼지는 이 메서드의 `switch` 한 곳에 모여 있다.
 
 ### 새 알림 추가 방법
 
-1. 미션 상태 변경에 따른 알림은 `mission/event`에 이벤트 record를 만들고 상태를 바꾸는 트랜잭션 안에서 발행한다.
-2. `PushNotification`에 문구를 만드는 정적 메서드를 추가하고, `NotificationType`에 값을 추가한다.
-3. `MissionPushListener`에 `@Async("pushExecutor")`와 `@TransactionalEventListener`를 붙인 메서드를 추가하고, 받는 사람의 user ID를 구해 `PushService.sendToUsers(userIds, notification)`를 호출한다.
-   - 부모 → 자녀(예: 승인·반려)는 이벤트에 담긴 자녀 ID를 그대로 넘기면 된다.
-   - 자녀 → 부모는 `FamilyService.listParentUserIds(자녀의 familyMemberId)`로 부모를 찾는다.
+1. `PushNotification`에 문구를 만드는 정적 메서드를 추가하고, `NotificationType`에 값을 추가한다.
+2. 미션 상태 변경에 따른 알림이면 `MissionPushListener.onMissionEvent`의 `switch`에 `action`을 하나 추가한다.
+   - 자녀에게 보내면 `sendToChild`, 부모에게 보내면 `sendToParents`를 쓴다.
+3. 미션 밖의 알림이면 받는 사람의 user ID를 구해 `PushService.sendToUsers(userIds, notification)`를 호출한다.
+   가족 구성원은 `FamilyService.listUserIds(familyId, 역할)`로 찾는다.
 
 ## 실패 처리
 
