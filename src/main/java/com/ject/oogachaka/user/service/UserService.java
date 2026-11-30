@@ -4,6 +4,8 @@ import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.repository.UserRepository;
+import java.util.Collection;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -26,16 +28,6 @@ public class UserService {
         return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
     }
 
-    public List<User> listUsers(Collection<Long> userIds) {
-        return userRepository.findAllById(userIds);
-    }
-
-    /** 가족 생성과 같은 트랜잭션에서만 부모가 정한 프로필로 자녀 사용자를 만든다. */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public User createChildUser(String nickname, String profileImageUrl) {
-        return userRepository.save(User.createChild(nickname, profileImageUrl));
-    }
-
     // 같은 자녀의 미션이 동시에 승인돼도 포인트가 덮어써지지 않도록 DB에서 더한다.
     @Transactional(propagation = Propagation.MANDATORY)
     public void addPoint(Long userId, long amount) {
@@ -44,5 +36,11 @@ public class UserService {
 
     public List<User> listUsers(Collection<Long> userIds) {
         return userRepository.findAllById(userIds);
+    }
+
+    /** 가족 생성과 같은 트랜잭션에서만 부모가 정한 프로필로 자녀 사용자를 만든다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public User createChildUser(String nickname, String profileImageUrl) {
+        return userRepository.save(User.createChild(nickname, profileImageUrl));
     }
 }
