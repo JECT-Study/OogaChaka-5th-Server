@@ -22,6 +22,9 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException;
+import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,33 +38,38 @@ public class FamilyService {
     private final FamilyRepository familyRepository;
     private final InviteCodeStore inviteCodeStore;
 
-    // 같은 가족의 부모 사용자 ID. 가족에 속하지 않은 구성원이면 빈 목록이다.
-    public List<Long> listParentUserIds(Long familyMemberId) {
-        if (familyMemberId == null) {
-            return List.of();
-        }
-        return familyMemberRepository.findById(familyMemberId)
+    // 사용자와 같은 가족의 부모 ID를 구성원의 직접 사용자 링크에서 찾는다. 미소속이면 빈 목록이다.
+    public List<Long> listParentUserIds(Long userId) {
+        return familyMemberRepository.findByUserId(userId)
             .map(member -> familyMemberRepository.findAllByFamilyIdAndFamilyRole(member.getFamilyId(), FamilyRole.PARENT))
-            .map(parents -> userService.listUserIdsByFamilyMemberIds(parents.stream().map(FamilyMember::getId).toList()))
+            .map(parents -> parents.stream().map(FamilyMember::getUserId).toList())
             .orElse(List.of());
     }
 
     @Transactional
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request) {
         User user = userService.getUser(userId);
-        if (user.getFamilyMemberId() != null) {
+        if (familyMemberRepository.existsByUserId(userId)) {
             throw new BusinessException(ErrorCode.FAMILY_ALREADY_JOINED);
         }
 
         Family family = familyRepository.save(Family.create());
-        FamilyMember parent = FamilyMember.create(family.getId(), FamilyRole.PARENT);
+        FamilyMember parent = FamilyMember.create(family.getId(), userId, FamilyRole.PARENT);
         parent.connect(family.getCreatedAt());
-        parent = familyMemberRepository.save(parent);
-        userService.joinFamily(userId, parent.getId());
+        try {
+            parent = familyMemberRepository.save(parent);
+        } catch (DataIntegrityViolationException exception) {
+            if (exception.getCause() instanceof ConstraintViolationException violation
+                && violation.getKind() == ConstraintKind.UNIQUE
+                && ("uk_family_member_user".equals(violation.getConstraintName())
+                    || "family_member.uk_family_member_user".equals(violation.getConstraintName()))) {
+                throw new BusinessException(ErrorCode.FAMILY_ALREADY_JOINED);
+            }
+            throw exception;
+        }
 
         User childUser = userService.createChildUser(request.childNickname(), request.childProfileImageUrl());
-        FamilyMember child = familyMemberRepository.save(FamilyMember.create(family.getId(), FamilyRole.CHILD));
-        userService.joinFamily(childUser.getId(), child.getId());
+        FamilyMember child = familyMemberRepository.save(FamilyMember.create(family.getId(), childUser.getId(), FamilyRole.CHILD));
 
         InviteCode inviteCode = inviteCodeStore.issue(family.getId());
         return FamilyResponse.of(family, inviteCode,
@@ -69,26 +77,20 @@ public class FamilyService {
     }
 
     public FamilyResponse getMyFamily(Long userId) {
-        Long memberId = userService.getUser(userId).getFamilyMemberId();
-        if (memberId == null) {
-            throw new BusinessException(ErrorCode.FAMILY_NOT_FOUND);
-        }
-
-        FamilyMember familyMember = familyMemberRepository.findById(memberId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
+        FamilyMember familyMember = getFamilyMemberByUserId(userId);
         Family family = familyRepository.findById(familyMember.getFamilyId())
             .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
 
         List<FamilyMember> members = familyMemberRepository.findAllByFamilyIdOrderByIdAsc(family.getId());
-        List<Long> memberIds = members.stream().map(FamilyMember::getId).toList();
-        Map<Long, User> usersByMemberId = userService.listUsersByFamilyMemberIds(memberIds).stream()
-            .collect(Collectors.toMap(User::getFamilyMemberId, Function.identity()));
+        List<Long> userIds = members.stream().map(FamilyMember::getUserId).toList();
+        Map<Long, User> usersById = userService.listUsers(userIds).stream()
+            .collect(Collectors.toMap(User::getId, Function.identity()));
 
         // 초대코드는 자녀를 초대하는 부모에게만 보여 준다.
         InviteCode inviteCode = familyMember.getFamilyRole() == FamilyRole.PARENT
             ? inviteCodeStore.find(family.getId()).orElse(null) : null;
         return FamilyResponse.of(family, inviteCode, members.stream()
-            .map(member -> FamilyMemberResponse.of(member, usersByMemberId.get(member.getId())))
+            .map(member -> FamilyMemberResponse.of(member, usersById.get(member.getUserId())))
             .toList());
     }
 
@@ -100,8 +102,7 @@ public class FamilyService {
         FamilyMember child = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, FamilyRole.CHILD)
             .stream().findFirst()
             .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_INVITE_CODE_NOT_FOUND));
-        Long userId = userService.listUserIdsByFamilyMemberIds(List.of(child.getId())).stream().findFirst()
-            .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
+        Long userId = child.getUserId();
 
         boolean firstConnection = child.getConnectedAt() == null;
         if (firstConnection) {
@@ -111,12 +112,7 @@ public class FamilyService {
     }
 
     public FamilyInviteCodeResponse reissueInviteCode(Long userId) {
-        Long memberId = userService.getUser(userId).getFamilyMemberId();
-        if (memberId == null) {
-            throw new BusinessException(ErrorCode.FAMILY_NOT_FOUND);
-        }
-        FamilyMember member = familyMemberRepository.findById(memberId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
+        FamilyMember member = getFamilyMemberByUserId(userId);
         if (member.getFamilyRole() != FamilyRole.PARENT) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
@@ -126,5 +122,15 @@ public class FamilyService {
     // 초대코드는 영문 대문자와 숫자로만 발급한다.
     private String normalizeInviteCode(String inviteCode) {
         return inviteCode.strip().toUpperCase(Locale.ROOT);
+    }
+
+    public FamilyMember getFamilyMemberByUserId(Long userId) {
+        FamilyMember member = familyMemberRepository.findByUserId(userId).orElse(null);
+        if (member != null) {
+            return member;
+        }
+        // 미가입과 존재하지 않는 사용자의 기존 오류 응답을 구분한다.
+        userService.getUser(userId);
+        throw new BusinessException(ErrorCode.FAMILY_NOT_FOUND);
     }
 }
