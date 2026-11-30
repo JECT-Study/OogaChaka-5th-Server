@@ -32,17 +32,6 @@ public class FamilyService {
     private final FamilyRepository familyRepository;
     private final InviteCodeStore inviteCodeStore;
 
-    // 같은 가족의 부모 사용자 ID. 가족에 속하지 않은 구성원이면 빈 목록이다.
-    public List<Long> listParentUserIds(Long familyMemberId) {
-        if (familyMemberId == null) {
-            return List.of();
-        }
-        return familyMemberRepository.findById(familyMemberId)
-            .map(member -> familyMemberRepository.findAllByFamilyIdAndFamilyRole(member.getFamilyId(), FamilyRole.PARENT))
-            .map(parents -> userService.listUserIdsByFamilyMemberIds(parents.stream().map(FamilyMember::getId).toList()))
-            .orElse(List.of());
-    }
-
     @Transactional
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request) {
         User user = userService.getUser(userId);
@@ -92,9 +81,8 @@ public class FamilyService {
             .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
     }
 
-    // 가족을 만들 때 자녀도 함께 만들어서 가족마다 자녀가 한 명 있다.
-    public Long getChildUserId(Long familyId) {
-        FamilyMember child = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, FamilyRole.CHILD).get(0);
-        return userService.listUserIdsByFamilyMemberIds(List.of(child.getId())).get(0);
+    public List<Long> listUserIds(Long familyId, FamilyRole role) {
+        List<FamilyMember> members = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, role);
+        return userService.listUserIdsByFamilyMemberIds(members.stream().map(FamilyMember::getId).toList());
     }
 }

@@ -1,7 +1,6 @@
 package com.ject.oogachaka.global.config;
 
 import java.net.http.HttpClient;
-import java.time.Clock;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,11 +10,6 @@ import org.springframework.web.client.RestClient;
 @Configuration
 @EnableConfigurationProperties({JwtProperties.class, OAuthProperties.class, CorsProperties.class})
 public class AuthConfig {
-
-    @Bean
-    public Clock authClock() {
-        return Clock.systemUTC();
-    }
 
     @Bean
     public RestClient socialRestClient(OAuthProperties properties) {

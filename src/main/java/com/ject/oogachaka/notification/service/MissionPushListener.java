@@ -1,17 +1,10 @@
 package com.ject.oogachaka.notification.service;
 
+import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
-import com.ject.oogachaka.mission.event.MissionCompletionApprovedEvent;
-import com.ject.oogachaka.mission.event.MissionCompletionRejectedEvent;
-import com.ject.oogachaka.mission.event.MissionCompletionRequestedEvent;
-import com.ject.oogachaka.mission.event.MissionCreatedEvent;
-import com.ject.oogachaka.mission.event.MissionRegistrationApprovedEvent;
-import com.ject.oogachaka.mission.event.MissionRegistrationRejectedEvent;
-import com.ject.oogachaka.mission.event.MissionRegistrationRequestedEvent;
-import com.ject.oogachaka.user.entity.User;
+import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
-import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Component;
@@ -31,57 +24,31 @@ public class MissionPushListener {
 
     @Async("pushExecutor")
     @TransactionalEventListener
-    public void onMissionCompletionRequested(MissionCompletionRequestedEvent event) {
-        sendToParents(event.childUserId(), nickname ->
-            PushNotification.missionCompletionRequested(nickname, event.missionId(), event.missionTitle()));
-    }
-
-    @Async("pushExecutor")
-    @TransactionalEventListener
-    public void onMissionRegistrationRequested(MissionRegistrationRequestedEvent event) {
-        sendToParents(event.childUserId(), nickname ->
-            PushNotification.missionRegistrationRequested(nickname, event.missionId(), event.missionTitle()));
-    }
-
-    @Async("pushExecutor")
-    @TransactionalEventListener
-    public void onMissionCreated(MissionCreatedEvent event) {
-        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionCreated(event.missionId()));
-    }
-
-    @Async("pushExecutor")
-    @TransactionalEventListener
-    public void onMissionRegistrationApproved(MissionRegistrationApprovedEvent event) {
-        pushService.sendToUsers(List.of(event.childUserId()),
-            PushNotification.missionRegistrationApproved(event.missionId(), event.missionTitle()));
-    }
-
-    @Async("pushExecutor")
-    @TransactionalEventListener
-    public void onMissionRegistrationRejected(MissionRegistrationRejectedEvent event) {
-        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionRegistrationRejected(event.missionId()));
-    }
-
-    @Async("pushExecutor")
-    @TransactionalEventListener
-    public void onMissionCompletionApproved(MissionCompletionApprovedEvent event) {
-        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionCompletionApproved(event.missionId()));
-    }
-
-    @Async("pushExecutor")
-    @TransactionalEventListener
-    public void onMissionCompletionRejected(MissionCompletionRejectedEvent event) {
-        pushService.sendToUsers(List.of(event.childUserId()), PushNotification.missionCompletionRejected(event.missionId()));
-    }
-
-    private void sendToParents(Long childUserId, Function<String, PushNotification> notification) {
-        User child = userService.getUser(childUserId);
-        List<Long> parentUserIds = familyService.listParentUserIds(child.getFamilyMemberId());
-
-        if (parentUserIds.isEmpty()) {
-            return;
+    public void onMissionEvent(MissionEvent event) {
+        Long missionId = event.missionId();
+        String title = event.missionTitle();
+        switch (event.action()) {
+            case REGISTRATION_REQUESTED, REGISTRATION_RESUBMITTED -> sendToParents(event,
+                PushNotification.missionRegistrationRequested(childNickname(event), missionId, title));
+            case COMPLETION_REQUESTED, COMPLETION_RETRIED -> sendToParents(event,
+                PushNotification.missionCompletionRequested(childNickname(event), missionId, title));
+            case CREATED -> sendToChild(event, PushNotification.missionCreated(missionId));
+            case REGISTRATION_APPROVED -> sendToChild(event, PushNotification.missionRegistrationApproved(missionId, title));
+            case REGISTRATION_REJECTED -> sendToChild(event, PushNotification.missionRegistrationRejected(missionId));
+            case COMPLETION_APPROVED -> sendToChild(event, PushNotification.missionCompletionApproved(missionId));
+            case COMPLETION_REJECTED -> sendToChild(event, PushNotification.missionCompletionRejected(missionId));
         }
+    }
 
-        pushService.sendToUsers(parentUserIds, notification.apply(child.getNickname()));
+    private String childNickname(MissionEvent event) {
+        return userService.getUser(event.childUserId()).getNickname();
+    }
+
+    private void sendToParents(MissionEvent event, PushNotification notification) {
+        pushService.sendToUsers(familyService.listUserIds(event.familyId(), FamilyRole.PARENT), notification);
+    }
+
+    private void sendToChild(MissionEvent event, PushNotification notification) {
+        pushService.sendToUsers(List.of(event.childUserId()), notification);
     }
 }

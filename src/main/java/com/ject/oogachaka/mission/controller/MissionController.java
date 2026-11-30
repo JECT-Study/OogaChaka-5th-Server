@@ -8,6 +8,7 @@ import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
 import com.ject.oogachaka.mission.dto.MissionDetailResponse;
 import com.ject.oogachaka.mission.dto.MissionHistoryResponse;
 import com.ject.oogachaka.mission.dto.MissionResponse;
+import com.ject.oogachaka.mission.dto.MissionSearchRequest;
 import com.ject.oogachaka.mission.dto.MissionSummaryResponse;
 import com.ject.oogachaka.mission.service.MissionService;
 import jakarta.validation.Valid;
@@ -68,19 +69,20 @@ public class MissionController implements MissionControllerDocs {
 
     @GetMapping
     public ApiResponse<List<MissionResponse>> listMissions(@AuthenticationPrincipal Long userId,
-        @RequestParam LocalDate date) {
-        return ApiResponse.success(missionService.listMissions(userId, date));
+        MissionSearchRequest request) {
+        return ApiResponse.success(missionService.listMissions(userId, request));
     }
 
     @GetMapping("/registration-requests")
     public ApiResponse<List<MissionResponse>> listRegistrationRequests(@AuthenticationPrincipal Long userId,
-        @RequestParam(required = false) LocalDate date) {
-        return ApiResponse.success(missionService.listRegistrationRequests(userId, date));
+        MissionSearchRequest request) {
+        return ApiResponse.success(missionService.listRegistrationRequests(userId, request));
     }
 
     @GetMapping("/completion-requests")
-    public ApiResponse<List<MissionResponse>> listCompletionRequests(@AuthenticationPrincipal Long userId) {
-        return ApiResponse.success(missionService.listCompletionRequests(userId));
+    public ApiResponse<List<MissionResponse>> listCompletionRequests(@AuthenticationPrincipal Long userId,
+        MissionSearchRequest request) {
+        return ApiResponse.success(missionService.listCompletionRequests(userId, request));
     }
 
     @GetMapping("/{id}")
