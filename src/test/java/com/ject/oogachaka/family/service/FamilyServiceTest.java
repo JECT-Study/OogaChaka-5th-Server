@@ -22,21 +22,26 @@ import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
+import java.sql.SQLException;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import org.hibernate.exception.ConstraintViolationException;
+import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.test.util.ReflectionTestUtils;
 
-/** 가족 생성·조회와 부모 사용자 조회를 검증한다. 가족·초대코드 저장소와 사용자 서비스는 목 객체다. */
+/** 가족 생성·조회를 검증한다. 가족·초대코드 저장소와 사용자 서비스는 목 객체다. */
 @ExtendWith(MockitoExtension.class)
 class FamilyServiceTest {
 
@@ -61,36 +66,74 @@ class FamilyServiceTest {
     // 구성원과 같은 가족의 PARENT 구성원을 찾아 그 사용자 ID를 돌려준다.
     @Test
     void 같은_가족의_부모_사용자_ID를_찾는다() {
-        when(familyMemberRepository.findById(20L)).thenReturn(Optional.of(member(20L, 5L, FamilyRole.CHILD)));
+        when(familyMemberRepository.findByUserId(3L)).thenReturn(Optional.of(member(20L, 5L, 3L, FamilyRole.CHILD)));
         when(familyMemberRepository.findAllByFamilyIdAndFamilyRole(5L, FamilyRole.PARENT))
-            .thenReturn(List.of(member(21L, 5L, FamilyRole.PARENT), member(22L, 5L, FamilyRole.PARENT)));
-        when(userService.listUserIdsByFamilyMemberIds(List.of(21L, 22L))).thenReturn(List.of(1L, 2L));
+            .thenReturn(List.of(member(21L, 5L, 1L, FamilyRole.PARENT), member(22L, 5L, 2L, FamilyRole.PARENT)));
 
-        assertThat(service.listParentUserIds(20L)).containsExactly(1L, 2L);
+        assertThat(service.listParentUserIds(3L)).containsExactly(1L, 2L);
     }
 
-    // 가족에 속하지 않은 사용자(familyMemberId 없음)는 조회 없이 빈 목록이다.
+    // 사용자의 직접 구성원 링크가 없으면 부모 수신자 목록이 비어 있다.
     @Test
     void 가족이_없으면_빈_목록이다() {
-        assertThat(service.listParentUserIds(null)).isEmpty();
-        verifyNoInteractions(familyMemberRepository, userService);
+        when(familyMemberRepository.findByUserId(3L)).thenReturn(Optional.empty());
+        assertThat(service.listParentUserIds(3L)).isEmpty();
     }
 
-    // 이미 구성원 ID가 있는 사용자가 가족 생성을 요청하면 FAMILY_ALREADY_JOINED로 거절한다.
+    // 이미 구성원이 있는 사용자가 가족 생성을 요청하면 FAMILY_ALREADY_JOINED로 거절한다.
     @Test
     void 이미_가족에_속하면_생성하지_않는다() {
-        when(userService.getUser(7L)).thenReturn(user(7L, "우가", 21L));
+        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
+        when(familyMemberRepository.existsByUserId(7L)).thenReturn(true);
 
         assertThatThrownBy(() -> service.createFamily(7L, REQUEST))
             .isInstanceOfSatisfying(BusinessException.class,
                 ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FAMILY_ALREADY_JOINED));
     }
 
+    // 사전 조회를 통과한 뒤 같은 사용자 소속 UNIQUE가 충돌해도 기존 FAMILY_ALREADY_JOINED를 반환한다.
+    @ParameterizedTest
+    @ValueSource(strings = {"uk_family_member_user", "family_member.uk_family_member_user"})
+    void 같은_사용자의_소속_충돌만_기존_도메인_오류로_변환한다(String constraint) {
+        stubParentCreation();
+        var failure = constraintFailure(ConstraintKind.UNIQUE, constraint);
+        when(familyMemberRepository.save(any(FamilyMember.class))).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.createFamily(7L, REQUEST))
+            .isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FAMILY_ALREADY_JOINED));
+        verifyNoInteractions(inviteCodeStore);
+    }
+
+    // 다른 UNIQUE·FK·필수 값 오류는 이미 가족에 소속됐다는 오류로 숨기지 않고 원래 저장 실패를 전파한다.
+    @ParameterizedTest
+    @CsvSource({"UNIQUE, uk_other", "FOREIGN_KEY, fk_family_member_user", "NOT_NULL, user_id",
+        "FOREIGN_KEY, uk_family_member_user"})
+    void 다른_제약_위반을_가족_중복으로_바꾸지_않는다(ConstraintKind kind, String constraint) {
+        stubParentCreation();
+        var failure = constraintFailure(kind, constraint);
+        when(familyMemberRepository.save(any(FamilyMember.class))).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.createFamily(7L, REQUEST)).isSameAs(failure);
+        verifyNoInteractions(inviteCodeStore);
+    }
+
+    // Hibernate 제약 정보가 없는 저장 오류도 409 도메인 오류로 변환하지 않는다.
+    @Test
+    void 제약을_확인할_수_없는_저장_실패는_그대로_전파한다() {
+        stubParentCreation();
+        var failure = new DataIntegrityViolationException("test storage failure");
+        when(familyMemberRepository.save(any(FamilyMember.class))).thenThrow(failure);
+
+        assertThatThrownBy(() -> service.createFamily(7L, REQUEST)).isSameAs(failure);
+        verifyNoInteractions(inviteCodeStore);
+    }
+
     // 미가입 사용자가 자녀 프로필로 가족을 만들면 부모만 연결된 두 구성원과 자녀 초대코드를 반환한다.
     @Test
     void 부모와_자녀를_같은_가족에_등록하고_초대코드를_반환한다() {
         LocalDateTime createdAt = LocalDateTime.parse("2026-11-24T05:00:00");
-        when(userService.getUser(7L)).thenReturn(user(7L, "우가", null));
+        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
         User child = User.createChild("차카", "https://example.com/child.png");
         ReflectionTestUtils.setField(child, "id", 8L);
         when(userService.createChildUser("차카", "https://example.com/child.png")).thenReturn(child);
@@ -112,16 +155,16 @@ class FamilyServiceTest {
         ArgumentCaptor<FamilyMember> savedMembers = ArgumentCaptor.forClass(FamilyMember.class);
         verify(familyMemberRepository, times(2)).save(savedMembers.capture());
         assertThat(savedMembers.getAllValues()).satisfiesExactly(parent -> {
+            assertThat(parent.getUserId()).isEqualTo(7L);
             assertThat(parent.getFamilyId()).isEqualTo(5L);
             assertThat(parent.getFamilyRole()).isEqualTo(FamilyRole.PARENT);
             assertThat(parent.getConnectedAt()).isEqualTo(createdAt);
         }, childMember -> {
+            assertThat(childMember.getUserId()).isEqualTo(8L);
             assertThat(childMember.getFamilyId()).isEqualTo(5L);
             assertThat(childMember.getFamilyRole()).isEqualTo(FamilyRole.CHILD);
             assertThat(childMember.getConnectedAt()).isNull();
         });
-        verify(userService).joinFamily(7L, 21L);
-        verify(userService).joinFamily(8L, 22L);
         assertThat(response.familyId()).isEqualTo(5L);
         assertThat(response.inviteCode()).isEqualTo(INVITE_CODE.code());
         assertThat(response.inviteCodeExpiresAt()).isEqualTo(INVITE_CODE.expiresAt());
@@ -130,14 +173,26 @@ class FamilyServiceTest {
             new FamilyMemberResponse(8L, "차카", "https://example.com/child.png", FamilyRole.CHILD, false));
     }
 
-    // 구성원 ID가 없는 사용자가 내 가족을 조회하면 FAMILY_NOT_FOUND를 반환한다.
+    // 구성원이 없는 사용자가 내 가족을 조회하면 FAMILY_NOT_FOUND를 반환한다.
     @Test
     void 미가입_사용자는_내_가족을_조회할_수_없다() {
-        when(userService.getUser(7L)).thenReturn(User.create("우가"));
+        when(familyMemberRepository.findByUserId(7L)).thenReturn(Optional.empty());
+        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
 
         assertThatThrownBy(() -> service.getMyFamily(7L))
             .isInstanceOfSatisfying(BusinessException.class,
                 ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FAMILY_NOT_FOUND));
+    }
+
+    // 존재하지 않는 사용자는 직접 구성원 조회로 바뀌어도 USER_NOT_FOUND라는 기존 오류를 유지한다.
+    @Test
+    void 존재하지_않는_사용자는_사용자_없음_오류를_반환한다() {
+        when(familyMemberRepository.findByUserId(7L)).thenReturn(Optional.empty());
+        when(userService.getUser(7L)).thenThrow(new BusinessException(ErrorCode.USER_NOT_FOUND));
+
+        assertThatThrownBy(() -> service.getFamilyMemberByUserId(7L))
+            .isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.USER_NOT_FOUND));
     }
 
     // 부모에게 현재 코드와 가입 순서대로 짝지은 사용자를 반환하며, 자녀 연결 여부는 첫 입장 시각 유무를 따른다.
@@ -146,19 +201,18 @@ class FamilyServiceTest {
     void 부모에게_현재_코드와_구성원별_연결_상태를_가입_순서대로_반환한다(boolean connected) {
         Family family = Family.create();
         ReflectionTestUtils.setField(family, "id", 5L);
-        User parent = user(8L, "우가", 21L);
-        User child = user(7L, "차카", 22L);
+        User parent = user(8L, "우가");
+        User child = user(7L, "차카");
         ReflectionTestUtils.setField(child, "profileImageUrl", "https://example.com/child.png");
-        FamilyMember parentMember = member(21L, 5L, FamilyRole.PARENT);
-        FamilyMember childMember = member(22L, 5L, FamilyRole.CHILD);
+        FamilyMember parentMember = member(21L, 5L, 8L, FamilyRole.PARENT);
+        FamilyMember childMember = member(22L, 5L, 7L, FamilyRole.CHILD);
         if (connected) {
             childMember.connect(LocalDateTime.parse("2026-11-24T05:01:00"));
         }
-        when(userService.getUser(8L)).thenReturn(parent);
-        when(familyMemberRepository.findById(21L)).thenReturn(Optional.of(parentMember));
+        when(familyMemberRepository.findByUserId(8L)).thenReturn(Optional.of(parentMember));
         when(familyRepository.findById(5L)).thenReturn(Optional.of(family));
         when(familyMemberRepository.findAllByFamilyIdOrderByIdAsc(5L)).thenReturn(List.of(parentMember, childMember));
-        when(userService.listUsersByFamilyMemberIds(List.of(21L, 22L))).thenReturn(List.of(child, parent));
+        when(userService.listUsers(List.of(8L, 7L))).thenReturn(List.of(child, parent));
 
         when(inviteCodeStore.find(5L)).thenReturn(Optional.of(INVITE_CODE));
 
@@ -177,13 +231,12 @@ class FamilyServiceTest {
     void 자녀에게는_초대코드를_공개하지_않는다() {
         Family family = Family.create();
         ReflectionTestUtils.setField(family, "id", 5L);
-        User child = user(7L, "차카", 22L);
-        FamilyMember childMember = member(22L, 5L, FamilyRole.CHILD);
-        when(userService.getUser(7L)).thenReturn(child);
-        when(familyMemberRepository.findById(22L)).thenReturn(Optional.of(childMember));
+        User child = user(7L, "차카");
+        FamilyMember childMember = member(22L, 5L, 7L, FamilyRole.CHILD);
+        when(familyMemberRepository.findByUserId(7L)).thenReturn(Optional.of(childMember));
         when(familyRepository.findById(5L)).thenReturn(Optional.of(family));
         when(familyMemberRepository.findAllByFamilyIdOrderByIdAsc(5L)).thenReturn(List.of(childMember));
-        when(userService.listUsersByFamilyMemberIds(List.of(22L))).thenReturn(List.of(child));
+        when(userService.listUsers(List.of(7L))).thenReturn(List.of(child));
 
         FamilyResponse response = service.getMyFamily(7L);
 
@@ -192,15 +245,28 @@ class FamilyServiceTest {
         verifyNoInteractions(inviteCodeStore);
     }
 
-    private User user(Long id, String nickname, Long memberId) {
+    private void stubParentCreation() {
+        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
+        Family family = Family.create();
+        ReflectionTestUtils.setField(family, "id", 5L);
+        ReflectionTestUtils.setField(family, "createdAt", LocalDateTime.parse("2026-11-24T05:00:00"));
+        when(familyRepository.save(any(Family.class))).thenReturn(family);
+    }
+
+    private DataIntegrityViolationException constraintFailure(ConstraintKind kind, String constraint) {
+        var cause = new ConstraintViolationException("test constraint failure",
+            new SQLException("test constraint failure", "23000"), kind, constraint);
+        return new DataIntegrityViolationException("test storage failure", cause);
+    }
+
+    private User user(Long id, String nickname) {
         User user = User.create(nickname);
         ReflectionTestUtils.setField(user, "id", id);
-        user.joinFamily(memberId);
         return user;
     }
 
-    private FamilyMember member(Long id, Long familyId, FamilyRole role) {
-        FamilyMember member = FamilyMember.create(familyId, role);
+    private FamilyMember member(Long id, Long familyId, Long userId, FamilyRole role) {
+        FamilyMember member = FamilyMember.create(familyId, userId, role);
         ReflectionTestUtils.setField(member, "id", id);
         return member;
     }

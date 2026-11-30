@@ -28,17 +28,8 @@ public class UserService {
         return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
     }
 
-    public List<Long> listUserIdsByFamilyMemberIds(Collection<Long> familyMemberIds) {
-        return userRepository.findAllByFamilyMemberIdIn(familyMemberIds).stream().map(User::getId).toList();
-    }
-
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void joinFamily(Long userId, Long familyMemberId) {
-        getUser(userId).joinFamily(familyMemberId);
-    }
-
-    public List<User> listUsersByFamilyMemberIds(Collection<Long> familyMemberIds) {
-        return userRepository.findAllByFamilyMemberIdIn(familyMemberIds);
+    public List<User> listUsers(Collection<Long> userIds) {
+        return userRepository.findAllById(userIds);
     }
 
     /** 가족 생성과 같은 트랜잭션에서만 부모가 정한 프로필로 자녀 사용자를 만든다. */

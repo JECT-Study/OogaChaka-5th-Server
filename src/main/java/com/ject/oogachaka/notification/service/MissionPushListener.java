@@ -24,7 +24,7 @@ public class MissionPushListener {
     @TransactionalEventListener
     public void onMissionCompletionRequested(MissionCompletionRequestedEvent event) {
         User child = userService.getUser(event.childUserId());
-        List<Long> parentUserIds = familyService.listParentUserIds(child.getFamilyMemberId());
+        List<Long> parentUserIds = familyService.listParentUserIds(event.childUserId());
 
         if (parentUserIds.isEmpty()) {
             return;
