@@ -3,7 +3,6 @@ package com.ject.oogachaka.family.service;
 import com.ject.oogachaka.family.entity.FamilyMember;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.repository.FamilyMemberRepository;
-import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -15,16 +14,12 @@ import org.springframework.transaction.annotation.Transactional;
 public class FamilyService {
 
     private final FamilyMemberRepository familyMemberRepository;
-    private final UserService userService;
 
-    // 같은 가족의 부모 사용자 ID. 가족에 속하지 않은 구성원이면 빈 목록이다.
-    public List<Long> listParentUserIds(Long familyMemberId) {
-        if (familyMemberId == null) {
-            return List.of();
-        }
-        return familyMemberRepository.findById(familyMemberId)
+    // 사용자와 같은 가족의 부모 ID를 구성원의 직접 사용자 링크에서 찾는다. 미소속이면 빈 목록이다.
+    public List<Long> listParentUserIds(Long userId) {
+        return familyMemberRepository.findByUserId(userId)
             .map(member -> familyMemberRepository.findAllByFamilyIdAndFamilyRole(member.getFamilyId(), FamilyRole.PARENT))
-            .map(parents -> userService.listUserIdsByFamilyMemberIds(parents.stream().map(FamilyMember::getId).toList()))
+            .map(parents -> parents.stream().map(FamilyMember::getUserId).toList())
             .orElse(List.of());
     }
 }

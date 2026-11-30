@@ -34,14 +34,18 @@ public class FamilyMember extends BaseTimeEntity {
     @Column(nullable = false)
     private Long familyId;
 
+    @Column(nullable = false, unique = true)
+    private Long userId;
+
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
     @Column(nullable = false, length = 32)
     private FamilyRole familyRole;
 
-    public static FamilyMember create(Long familyId, FamilyRole familyRole) {
+    public static FamilyMember create(Long familyId, Long userId, FamilyRole familyRole) {
         return FamilyMember.builder()
                 .familyId(familyId)
+                .userId(userId)
                 .familyRole(familyRole)
                 .build();
     }

@@ -18,7 +18,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.springframework.test.util.ReflectionTestUtils;
 
 /** 수신자와 알림 문구를 만드는 부분만 확인한다. 커밋 후·별도 스레드 실행은 MissionPushTransactionTest에서 본다. */
 @ExtendWith(MockitoExtension.class)
@@ -41,8 +40,8 @@ class MissionPushListenerTest {
     // 자녀의 가족 부모 전원에게 자녀 닉네임과 미션 제목이 담긴 알림을 보낸다.
     @Test
     void 가족_부모_전원에게_보낸다() {
-        when(userService.getUser(3L)).thenReturn(child(20L));
-        when(familyService.listParentUserIds(20L)).thenReturn(List.of(1L, 2L));
+        when(userService.getUser(3L)).thenReturn(child());
+        when(familyService.listParentUserIds(3L)).thenReturn(List.of(1L, 2L));
 
         listener.onMissionCompletionRequested(event);
 
@@ -56,17 +55,16 @@ class MissionPushListenerTest {
     // 가족이나 부모가 없으면 보내지 않는다.
     @Test
     void 부모가_없으면_보내지_않는다() {
-        when(userService.getUser(3L)).thenReturn(child(null));
-        when(familyService.listParentUserIds(null)).thenReturn(List.of());
+        when(userService.getUser(3L)).thenReturn(child());
+        when(familyService.listParentUserIds(3L)).thenReturn(List.of());
 
         listener.onMissionCompletionRequested(event);
 
         verifyNoInteractions(pushService);
     }
 
-    private User child(Long familyMemberId) {
+    private User child() {
         User child = User.create("하늘");
-        ReflectionTestUtils.setField(child, "familyMemberId", familyMemberId);
         return child;
     }
 }

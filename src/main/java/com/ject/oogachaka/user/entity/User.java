@@ -9,7 +9,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.*;
 
-/** 사용자. 가족 가입 전에는 가족 구성원 ID가 없다. */
+/** 사용자. 가족 소속과 역할은 FamilyMember가 관리한다. */
 @Getter
 @Entity
 @Table(name = "users")
@@ -21,9 +21,6 @@ public class User extends BaseTimeEntity {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
-
-    @Column(unique = true)
-    private Long familyMemberId;
 
     @Column(nullable = false, length = 30)
     private String nickname;
