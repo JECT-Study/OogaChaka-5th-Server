@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -35,14 +36,15 @@ public class AuthController implements AuthControllerDocs {
 
     // 로그인 시작에 필요한 URL과 state를 조회하는 공개 API. 이 호출에서 앱 JWT를 발급하거나 HTTP 리다이렉트를 보내지는 않는다.
     @GetMapping("/{provider}/authorize")
-    public ApiResponse<AuthorizationResponse> authorize(@PathVariable String provider) {
+    public ApiResponse<AuthorizationResponse> authorize(@PathVariable String provider,
+        @RequestHeader(name = "Origin", required = false) String origin) {
         AuthProvider parsed;
         try {
             parsed = AuthProvider.valueOf(provider.toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException exception) {
             throw new BusinessException(ErrorCode.AUTH_PROVIDER_UNSUPPORTED);
         }
-        return ApiResponse.success(socialLoginService.authorize(parsed));
+        return ApiResponse.success(socialLoginService.authorize(parsed, origin));
     }
 
     @PostMapping("/social-login")

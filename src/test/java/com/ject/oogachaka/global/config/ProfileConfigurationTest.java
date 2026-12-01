@@ -80,11 +80,37 @@ class ProfileConfigurationTest {
         }
     }
 
-    // prod에 운영 DB 주소가 빠졌을 때 테스트 DB 암호문으로 대체하지 않는다.
+    // 기존 CORS 환경변수는 dev의 기본 목록에 병합되지 않고 전체를 대체하며 prod에도 그대로 적용된다.
+    @Test
+    void corsEnvironmentReplacesDefaultOrigins() {
+        for (String profile : new String[] {"dev", "prod"}) {
+            runner.withPropertyValues("spring.profiles.active=" + profile)
+                .withInitializer(context -> context.getEnvironment().getPropertySources().addFirst(
+                    new SystemEnvironmentPropertySource("runtime", Map.of(
+                        "CORS_ALLOWED_ORIGINS", "https://override.example,http://localhost:5173"))))
+                .run(context -> assertThat(context.getEnvironment().getProperty("app.cors.allowed-origins"))
+                    .isEqualTo("https://override.example,http://localhost:5173"));
+        }
+    }
+
+    // 개인 local 목록은 dev에 섞이지 않고 공식 웹은 설정 목록이 아닌 Security 정책으로 추가한다.
+    @Test
+    void personalCorsOverridesStayLocal() throws IOException {
+        Files.writeString(personalConfig, "app.cors.allowed-origins=http://localhost:5173\n");
+        runner.run(context -> assertThat(context.getEnvironment().getProperty("app.cors.allowed-origins"))
+            .isEqualTo("http://localhost:5173"));
+        runner.withPropertyValues("spring.profiles.active=dev").run(context ->
+            assertThat(context.getEnvironment().getProperty("app.cors.allowed-origins"))
+                .contains("capacitor://localhost").doesNotContain("https://oogachaka.app"));
+    }
+
+    // prod의 DB 주소와 CORS 목록이 빠지면 테스트 환경 기본값으로 대체하지 않는다.
     @Test
     void prodRequiresItsOwnDatabase() {
         runner.withPropertyValues("spring.profiles.active=prod").run(context -> {
             assertThatThrownBy(() -> context.getEnvironment().getProperty("spring.datasource.url"))
+                .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> context.getEnvironment().getProperty("app.cors.allowed-origins"))
                 .isInstanceOf(IllegalArgumentException.class);
             assertThat(context.getEnvironment().getProperty("spring.flyway.baseline-on-migrate")).isEqualTo("false");
         });

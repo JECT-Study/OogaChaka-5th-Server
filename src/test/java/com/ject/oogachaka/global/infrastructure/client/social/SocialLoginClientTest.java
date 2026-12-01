@@ -35,6 +35,7 @@ import org.springframework.web.client.RestClient;
 /** HTTP 요청·응답을 MockRestServiceServer로 대체해 제공자별 변환과 오류·로그 처리를 검증한다. 실제 소셜 제공자는 호출하지 않는다. */
 class SocialLoginClientTest {
 
+    private static final URI CALLBACK = URI.create("https://app.example/callback");
     private static final String TOKEN_URI = "https://provider.example/token";
     private static final String USER_URI = "https://provider.example/userinfo";
     private static final String VERIFIER = "v".repeat(43);
@@ -52,9 +53,23 @@ class SocialLoginClientTest {
             {"sub":"TEST_ONLY_GOOGLE_ID","name":"구글별명","email":"google@example.invalid"}
             """);
         SocialUserInfo user = new SocialLoginClient(properties(AuthProvider.GOOGLE), transport)
-            .getUserInfo(AuthProvider.GOOGLE, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER);
+            .getUserInfo(AuthProvider.GOOGLE, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER, CALLBACK);
         assertThat(user.getProviderUserId()).isEqualTo("TEST_ONLY_GOOGLE_ID");
         assertThat(user.getNickname()).isEqualTo("구글별명");
+        server.verify();
+    }
+
+    // 로그인 시작 후 설정이 달라도 토큰 요청에는 state에서 복원한 공식 콜백을 그대로 보내야 한다.
+    @Test
+    void tokenExchangeUsesCallbackBoundToState() {
+        URI selected = URI.create("https://oogachaka.app/auth/callback/google");
+        var form = form();
+        form.set("redirect_uri", selected.toString());
+        form.add("code_verifier", VERIFIER);
+        expectExchange(form, "{\"sub\":\"TEST_ONLY_GOOGLE_ID\"}");
+
+        new SocialLoginClient(properties(AuthProvider.GOOGLE), transport)
+            .getUserInfo(AuthProvider.GOOGLE, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER, selected);
         server.verify();
     }
 
@@ -66,7 +81,7 @@ class SocialLoginClientTest {
         form.add("code_verifier", VERIFIER);
         expectExchange(form, "{\"id\":1234567890,\"kakao_account\":{}}");
         SocialUserInfo user = new SocialLoginClient(properties(AuthProvider.KAKAO), transport)
-            .getUserInfo(AuthProvider.KAKAO, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER);
+            .getUserInfo(AuthProvider.KAKAO, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER, CALLBACK);
         assertThat(user.getProviderUserId()).isEqualTo("1234567890");
         assertThat(user.getEmail()).isNull();
         assertThat(user.getNickname()).isNull();
@@ -83,7 +98,7 @@ class SocialLoginClientTest {
             {"resultcode":"00","response":{"id":"TEST_ONLY_NAVER_ID","nickname":"네이버별명"}}
             """);
         SocialUserInfo user = new SocialLoginClient(properties(AuthProvider.NAVER), transport)
-            .getUserInfo(AuthProvider.NAVER, "TEST_ONLY_CODE", "TEST_ONLY_STATE", "");
+            .getUserInfo(AuthProvider.NAVER, "TEST_ONLY_CODE", "TEST_ONLY_STATE", "", CALLBACK);
         assertThat(user.getProviderUserId()).isEqualTo("TEST_ONLY_NAVER_ID");
         assertThat(user.getNickname()).isEqualTo("네이버별명");
         server.verify();
@@ -145,7 +160,7 @@ class SocialLoginClientTest {
             form.add("code_verifier", VERIFIER);
             expectExchange(form, "{\"sub\":\"TEST_ONLY_GOOGLE_ID\"}");
             new SocialLoginClient(properties(AuthProvider.GOOGLE), transport)
-                .getUserInfo(AuthProvider.GOOGLE, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER);
+                .getUserInfo(AuthProvider.GOOGLE, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER, CALLBACK);
             assertThat(events.list).extracting(ILoggingEvent::getFormattedMessage)
                 .anySatisfy(message -> assertThat(message).contains("OAuthForm[REDACTED]"))
                 .allSatisfy(message -> assertThat(message).doesNotContain(
@@ -160,7 +175,7 @@ class SocialLoginClientTest {
 
     private void assertFailure() {
         assertThatThrownBy(() -> new SocialLoginClient(properties(AuthProvider.GOOGLE), transport)
-            .getUserInfo(AuthProvider.GOOGLE, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER))
+            .getUserInfo(AuthProvider.GOOGLE, "TEST_ONLY_CODE", "TEST_ONLY_STATE", VERIFIER, CALLBACK))
             .isInstanceOfSatisfying(BusinessException.class, exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.AUTH_SOCIAL_LOGIN_FAILED))
             .hasNoCause().hasMessageNotContaining("TEST_ONLY");
     }
