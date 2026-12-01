@@ -26,4 +26,13 @@ public class UserService {
         return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
     }
 
+    public List<User> listUsers(Collection<Long> userIds) {
+        return userRepository.findAllById(userIds);
+    }
+
+    /** 가족 생성과 같은 트랜잭션에서만 부모가 정한 프로필로 자녀 사용자를 만든다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public User createChildUser(String nickname, String profileImageUrl) {
+        return userRepository.save(User.createChild(nickname, profileImageUrl));
+    }
 }

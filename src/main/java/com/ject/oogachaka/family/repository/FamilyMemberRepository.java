@@ -10,5 +10,9 @@ public interface FamilyMemberRepository extends JpaRepository<FamilyMember, Long
 
     Optional<FamilyMember> findByUserId(Long userId);
 
+    boolean existsByUserId(Long userId);
+
     List<FamilyMember> findAllByFamilyIdAndFamilyRole(Long familyId, FamilyRole familyRole);
+
+    List<FamilyMember> findAllByFamilyIdOrderByIdAsc(Long familyId);
 }
