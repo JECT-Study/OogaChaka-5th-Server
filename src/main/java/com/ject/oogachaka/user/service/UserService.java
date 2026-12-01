@@ -1,5 +1,7 @@
 package com.ject.oogachaka.user.service;
 
+import com.ject.oogachaka.global.exception.BusinessException;
+import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
@@ -19,4 +21,9 @@ public class UserService {
     public User createUser(String nickname) {
         return userRepository.save(User.create(nickname));
     }
+
+    public User getUser(Long userId) {
+        return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
+    }
+
 }
