@@ -4,8 +4,6 @@ import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.repository.UserRepository;
-import java.util.Collection;
-import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
