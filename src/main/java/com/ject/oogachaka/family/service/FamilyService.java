@@ -1,6 +1,7 @@
 package com.ject.oogachaka.family.service;
 
 import com.ject.oogachaka.family.dto.FamilyCreateRequest;
+import com.ject.oogachaka.family.dto.FamilyInviteCodeResponse;
 import com.ject.oogachaka.family.dto.FamilyMemberResponse;
 import com.ject.oogachaka.family.dto.FamilyResponse;
 import com.ject.oogachaka.family.entity.Family;
@@ -14,7 +15,9 @@ import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -89,6 +92,36 @@ public class FamilyService {
         return FamilyResponse.of(family, inviteCode, members.stream()
             .map(member -> FamilyMemberResponse.of(member, usersById.get(member.getUserId())))
             .toList());
+    }
+
+    @Transactional
+    public ChildJoinResult joinAsChild(String inviteCode) {
+        Long familyId = inviteCodeStore.consume(normalizeInviteCode(inviteCode))
+            .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_INVITE_CODE_NOT_FOUND));
+        // 가족 생성이 롤백되면 자녀 구성원 없이 초대코드만 Redis에 최대 5분간 남을 수 있다.
+        FamilyMember child = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, FamilyRole.CHILD)
+            .stream().findFirst()
+            .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_INVITE_CODE_NOT_FOUND));
+        Long userId = child.getUserId();
+
+        boolean firstConnection = child.getConnectedAt() == null;
+        if (firstConnection) {
+            child.connect(LocalDateTime.now());
+        }
+        return new ChildJoinResult(userId, firstConnection);
+    }
+
+    public FamilyInviteCodeResponse reissueInviteCode(Long userId) {
+        FamilyMember member = getFamilyMemberByUserId(userId);
+        if (member.getFamilyRole() != FamilyRole.PARENT) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return FamilyInviteCodeResponse.from(inviteCodeStore.issue(member.getFamilyId()));
+    }
+
+    // 초대코드는 영문 대문자와 숫자로만 발급한다.
+    private String normalizeInviteCode(String inviteCode) {
+        return inviteCode.strip().toUpperCase(Locale.ROOT);
     }
 
     public FamilyMember getFamilyMemberByUserId(Long userId) {

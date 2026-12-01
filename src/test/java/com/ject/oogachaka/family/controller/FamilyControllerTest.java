@@ -7,10 +7,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.ject.oogachaka.auth.dto.TokenResponse;
+import com.ject.oogachaka.auth.service.TokenService;
 import com.ject.oogachaka.family.dto.FamilyCreateRequest;
+import com.ject.oogachaka.family.dto.FamilyInviteCodeResponse;
 import com.ject.oogachaka.family.dto.FamilyMemberResponse;
 import com.ject.oogachaka.family.dto.FamilyResponse;
 import com.ject.oogachaka.family.enums.FamilyRole;
+import com.ject.oogachaka.family.service.ChildJoinResult;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.exception.GlobalExceptionHandler;
@@ -33,18 +37,21 @@ import org.springframework.security.web.method.annotation.AuthenticationPrincipa
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-/** 가족 API의 입력 검증, 인증 사용자 ID·본문 전달과 HTTP 응답을 검증한다. 가족 서비스는 목 객체다. */
+/** 가족 API의 입력 검증, 인증 사용자 ID·본문 전달과 HTTP 응답을 검증한다. 가족 서비스와 토큰 서비스는 목 객체다. */
 @ExtendWith(MockitoExtension.class)
 class FamilyControllerTest {
 
     @Mock
     private FamilyService service;
 
+    @Mock
+    private TokenService tokens;
+
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
-        mvc = MockMvcBuilders.standaloneSetup(new FamilyController(service))
+        mvc = MockMvcBuilders.standaloneSetup(new FamilyController(service, tokens))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler(), new ApiResponseStatusAdvice()).build();
         SecurityContextHolder.getContext().setAuthentication(
@@ -117,5 +124,47 @@ class FamilyControllerTest {
                 .content("{\"childNickname\":\"차카\"}"))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.code").value("FAMILY_ALREADY_JOINED"));
+    }
+
+    // 본문의 코드로 입장하면 자녀 ID로 발급한 토큰을 userId·isNewUser와 함께 200 SUCCESS로 반환한다.
+    @Test
+    void 입장은_자녀의_토큰과_로그인_결과를_반환한다() throws Exception {
+        when(service.joinAsChild("K7MP2Q")).thenReturn(new ChildJoinResult(43L, false));
+        when(tokens.issue(43L)).thenReturn(new TokenResponse("Bearer", "access", "refresh", 1800, 1209600));
+
+        mvc.perform(post("/api/v1/families/join").contentType("application/json")
+                .content("{\"inviteCode\":\"K7MP2Q\"}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value("SUCCESS"))
+            .andExpect(jsonPath("$.data.userId").value(43))
+            .andExpect(jsonPath("$.data.isNewUser").value(false))
+            .andExpect(jsonPath("$.data.tokens.tokenType").value("Bearer"))
+            .andExpect(jsonPath("$.data.tokens.accessToken").value("access"))
+            .andExpect(jsonPath("$.data.tokens.refreshToken").value("refresh"))
+            .andExpect(jsonPath("$.data.tokens.accessTokenExpiresIn").value(1800))
+            .andExpect(jsonPath("$.data.tokens.refreshTokenExpiresIn").value(1209600));
+    }
+
+    // 초대코드가 공백이면 서비스 호출 전에 400 INVALID_REQUEST로 거절한다.
+    @Test
+    void 공백_초대코드로_입장할_수_없다() throws Exception {
+        mvc.perform(post("/api/v1/families/join").contentType("application/json")
+                .content("{\"inviteCode\":\"   \"}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        verifyNoInteractions(service, tokens);
+    }
+
+    // 재발급을 요청하면 인증 사용자 ID로 발급한 코드와 UTC 오프셋이 포함된 만료 시각을 200 SUCCESS로 반환한다.
+    @Test
+    void 인증_사용자의_재발급_코드를_반환한다() throws Exception {
+        when(service.reissueInviteCode(7L)).thenReturn(new FamilyInviteCodeResponse("K7MP2Q",
+            OffsetDateTime.parse("2026-11-24T05:05:00Z")));
+
+        mvc.perform(post("/api/v1/families/me/invite-code"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.code").value("SUCCESS"))
+            .andExpect(jsonPath("$.data.inviteCode").value("K7MP2Q"))
+            .andExpect(jsonPath("$.data.inviteCodeExpiresAt").value("2026-11-24T05:05:00Z"));
     }
 }

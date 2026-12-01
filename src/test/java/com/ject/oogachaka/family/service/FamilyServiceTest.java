@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.ject.oogachaka.family.dto.FamilyCreateRequest;
+import com.ject.oogachaka.family.dto.FamilyInviteCodeResponse;
 import com.ject.oogachaka.family.dto.FamilyMemberResponse;
 import com.ject.oogachaka.family.dto.FamilyResponse;
 import com.ject.oogachaka.family.entity.Family;
@@ -243,6 +244,83 @@ class FamilyServiceTest {
         assertThat(response.inviteCode()).isNull();
         assertThat(response.inviteCodeExpiresAt()).isNull();
         verifyNoInteractions(inviteCodeStore);
+    }
+
+    // 공백과 소문자가 섞인 코드로 입장하면 같은 자녀 ID를 반환하고, 첫 입장에서만 연결 시각을 기록한다.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 정규화한_코드로_기존_자녀를_찾아_첫_연결만_기록한다(boolean alreadyConnected) {
+        FamilyMember child = member(22L, 5L, 43L, FamilyRole.CHILD);
+        LocalDateTime previousConnection = LocalDateTime.parse("2026-11-01T09:30:00");
+        if (alreadyConnected) {
+            child.connect(previousConnection);
+        }
+        when(inviteCodeStore.consume("K7MP2Q")).thenReturn(Optional.of(5L));
+        when(familyMemberRepository.findAllByFamilyIdAndFamilyRole(5L, FamilyRole.CHILD)).thenReturn(List.of(child));
+
+        ChildJoinResult result = service.joinAsChild(" k7Mp2q ");
+
+        assertThat(result).isEqualTo(new ChildJoinResult(43L, !alreadyConnected));
+        if (alreadyConnected) {
+            assertThat(child.getConnectedAt()).isEqualTo(previousConnection);
+        } else {
+            assertThat(child.getConnectedAt()).isNotNull();
+        }
+    }
+
+    // 소비할 코드가 없으면 구성원과 사용자를 조회하지 않고 FAMILY_INVITE_CODE_NOT_FOUND를 반환한다.
+    @Test
+    void 유효한_코드가_없으면_입장을_거절한다() {
+        when(inviteCodeStore.consume("K7MP2Q")).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.joinAsChild("K7MP2Q"))
+            .isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FAMILY_INVITE_CODE_NOT_FOUND));
+        verifyNoInteractions(familyMemberRepository, userService);
+    }
+
+    // 가족 생성 롤백 후 코드만 남아 자녀 구성원을 찾을 수 없으면 FAMILY_INVITE_CODE_NOT_FOUND를 반환한다.
+    @Test
+    void 코드가_가리키는_가족에_자녀가_없으면_입장을_거절한다() {
+        when(inviteCodeStore.consume("K7MP2Q")).thenReturn(Optional.of(5L));
+        when(familyMemberRepository.findAllByFamilyIdAndFamilyRole(5L, FamilyRole.CHILD)).thenReturn(List.of());
+
+        assertThatThrownBy(() -> service.joinAsChild("K7MP2Q"))
+            .isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FAMILY_INVITE_CODE_NOT_FOUND));
+    }
+
+    // 가족에 가입하지 않은 사용자가 재발급을 요청하면 FAMILY_NOT_FOUND를 반환한다.
+    @Test
+    void 미가입_사용자는_초대코드를_재발급할_수_없다() {
+        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
+
+        assertThatThrownBy(() -> service.reissueInviteCode(7L))
+            .isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FAMILY_NOT_FOUND));
+    }
+
+    // 자녀가 재발급을 요청하면 FORBIDDEN을 반환하고 새 코드를 생성하지 않는다.
+    @Test
+    void 자녀는_초대코드를_재발급할_수_없다() {
+        when(familyMemberRepository.findByUserId(43L)).thenReturn(Optional.of(member(22L, 5L, 43L, FamilyRole.CHILD)));
+
+        assertThatThrownBy(() -> service.reissueInviteCode(43L))
+            .isInstanceOfSatisfying(BusinessException.class,
+                ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+        verifyNoInteractions(inviteCodeStore);
+    }
+
+    // 부모가 재발급을 요청하면 부모 구성원의 가족 ID로 발급한 코드와 만료 시각을 반환한다.
+    @Test
+    void 부모에게_새_초대코드와_만료_시각을_반환한다() {
+        when(familyMemberRepository.findByUserId(7L)).thenReturn(Optional.of(member(21L, 5L, 7L, FamilyRole.PARENT)));
+        when(inviteCodeStore.issue(5L)).thenReturn(INVITE_CODE);
+
+        FamilyInviteCodeResponse response = service.reissueInviteCode(7L);
+
+        assertThat(response.inviteCode()).isEqualTo(INVITE_CODE.code());
+        assertThat(response.inviteCodeExpiresAt()).isEqualTo(INVITE_CODE.expiresAt());
     }
 
     private void stubParentCreation() {
