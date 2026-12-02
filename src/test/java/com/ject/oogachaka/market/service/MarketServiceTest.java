@@ -105,8 +105,8 @@ class MarketServiceTest {
             ReflectionTestUtils.setField(order, "id", 701L);
             return order;
         });
-        when(pointService.spend(3L, 500, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET_ORDER, 701L))
-            .thenReturn(new PointLedgerEntry(9L, -500, 100, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET_ORDER, 701L));
+        when(pointService.spend(3L, 500, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, 701L))
+            .thenReturn(new PointLedgerEntry(9L, -500, 100, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, 701L));
         when(idempotencyService.execute(eq(3L), eq(MarketService.PURCHASE_SCOPE), any(), any(), eq(MarketPurchaseResponse.class), any()))
             .thenAnswer(invocation -> invocation.<Supplier<MarketPurchaseResponse>>getArgument(5).get());
 

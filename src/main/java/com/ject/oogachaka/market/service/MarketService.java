@@ -219,7 +219,7 @@ public class MarketService {
         order.assignImageUrl(orderPath(order.getId()));
         try {
             PointLedgerEntry ledger = pointService.spend(child.getUserId(), product.getPrice(), PointReason.MARKET_PURCHASE,
-                PointReferenceType.MARKET_ORDER, order.getId());
+                PointReferenceType.MARKET, order.getId());
             return MarketPurchaseResponse.of(order, ledger.balance());
         } catch (RuntimeException exception) {
             imageStorage.delete(snapshotKey);
