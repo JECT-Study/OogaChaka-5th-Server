@@ -4,6 +4,8 @@ import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.repository.UserRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class UserService {
 
     private final UserRepository userRepository;
+    private final EntityManager entityManager;
 
     /** 소셜 계정과 같은 트랜잭션에서만 사용자를 생성한다. */
     @Transactional(propagation = Propagation.MANDATORY)
@@ -38,11 +41,18 @@ public class UserService {
         return userRepository.save(User.createChild(nickname, profileImageUrl));
     }
 
-    /** 포인트 변경 전에 사용자 행을 잠근다. 같은 트랜잭션의 이후 잠금과 함께 쓴다. */
+    /**
+     * 포인트 변경 전에 사용자 행을 잠그고 잔액을 다시 읽는다.
+     * 같은 영속성 컨텍스트에 먼저 읽힌 사용자는 잠금 쿼리만으로는 메모리 값이 바뀌지 않는다.
+     * 이 트랜잭션의 미반영 변경을 먼저 쓴 뒤, 잠금 조회로 DB 잔액을 다시 올린다.
+     */
     @Transactional
     public User lockUser(Long userId) {
-        return userRepository.findByIdForUpdate(userId)
+        User user = userRepository.findByIdForUpdate(userId)
             .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
+        entityManager.flush();
+        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
+        return user;
     }
 
     /**

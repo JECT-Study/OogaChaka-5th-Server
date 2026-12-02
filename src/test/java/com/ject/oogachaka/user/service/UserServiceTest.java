@@ -2,15 +2,19 @@ package com.ject.oogachaka.user.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.when;
 
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.repository.UserRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -23,6 +27,9 @@ class UserServiceTest {
     @Mock
     private UserRepository userRepository;
 
+    @Mock
+    private EntityManager entityManager;
+
     @InjectMocks
     private UserService userService;
 
@@ -34,6 +41,9 @@ class UserServiceTest {
 
         assertThat(userService.applyPointDelta(1L, -30)).isEqualTo(70);
         assertThat(user.getPoint()).isEqualTo(70);
+        InOrder order = inOrder(entityManager);
+        order.verify(entityManager).flush();
+        order.verify(entityManager).refresh(user, LockModeType.PESSIMISTIC_WRITE);
     }
 
     // 차감 결과가 음수면 잔액을 바꾸지 않고 포인트 부족으로 거절한다.
