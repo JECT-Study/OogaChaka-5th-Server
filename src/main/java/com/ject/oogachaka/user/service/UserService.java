@@ -42,16 +42,19 @@ public class UserService {
     }
 
     /**
-     * 포인트 변경 전에 사용자 행을 잠그고 잔액을 다시 읽는다.
-     * 같은 영속성 컨텍스트에 먼저 읽힌 사용자는 잠금 쿼리만으로는 메모리 값이 바뀌지 않는다.
-     * 이 트랜잭션의 미반영 변경을 먼저 쓴 뒤, 잠금 조회로 DB 잔액을 다시 올린다.
+     * 포인트 변경 전에 사용자 행을 잠그고, 잠금 조회(select ... for update)로 읽은 최신 잔액을 올린다.
+     * MySQL REPEATABLE READ의 일반 조회는 트랜잭션의 첫 조회 시점 스냅샷을 보므로 잔액은 잠금 조회 결과여야 한다.
+     * 이미 잠근 엔티티를 refresh하면 Hibernate가 잠금 절 없이 일반 조회해 스냅샷 값으로 되돌리므로,
+     * 이 트랜잭션에서 아직 잠그지 않았을 때만 미반영 변경을 쓰고 잠금과 함께 다시 읽는다.
+     * 이미 잠갔다면 그 뒤 변경은 모두 이 영속성 컨텍스트에 있으므로 그대로 쓴다.
      */
     @Transactional
     public User lockUser(Long userId) {
-        User user = userRepository.findByIdForUpdate(userId)
-            .orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
-        entityManager.flush();
-        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
+        User user = getUser(userId);
+        if (entityManager.getLockMode(user) != LockModeType.PESSIMISTIC_WRITE) {
+            entityManager.flush();
+            entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
+        }
         return user;
     }
 
