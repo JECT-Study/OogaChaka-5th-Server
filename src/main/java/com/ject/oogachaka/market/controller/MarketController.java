@@ -62,7 +62,7 @@ public class MarketController implements MarketControllerDocs {
     public ApiResponse<MarketItemResponse> update(@AuthenticationPrincipal Long userId, @PathVariable Long id,
                                                    @RequestPart(value = "request", required = false) MultipartFile request,
                                                    @RequestPart(value = "image", required = false) MultipartFile image) {
-        return ApiResponse.success(marketService.update(userId, id, json(request), bytes(image, false),
+        return ApiResponse.success(marketService.update(userId, id, json(request, false), bytes(image, false),
             image == null ? null : image.getContentType()));
     }
 
@@ -97,8 +97,15 @@ public class MarketController implements MarketControllerDocs {
     }
 
     private static byte[] json(MultipartFile request) {
+        return json(request, true);
+    }
+
+    private static byte[] json(MultipartFile request, boolean required) {
         if (request == null || request.isEmpty()) {
-            throw new BusinessException(ErrorCode.INVALID_PRODUCT_REQUEST);
+            if (required) {
+                throw new BusinessException(ErrorCode.INVALID_PRODUCT_REQUEST);
+            }
+            return null;
         }
         String contentType = request.getContentType();
         if (contentType != null && !contentType.toLowerCase().startsWith("application/json")) {

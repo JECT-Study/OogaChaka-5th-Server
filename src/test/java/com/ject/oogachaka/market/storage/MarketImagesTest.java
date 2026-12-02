@@ -22,6 +22,12 @@ class MarketImagesTest {
         assertThatThrownBy(() -> MarketImages.requireImage(jpeg, "image/png"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.UNSUPPORTED_MEDIA_TYPE);
+        byte[] incompletePng = {(byte) 0x89, 0x50, 0x4E, 0x47, 0, 0, 0, 0};
+        assertThatThrownBy(() -> MarketImages.requireImage(incompletePng, "image/png"))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.INVALID_IMAGE);
+        byte[] png = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        assertThat(MarketImages.requireImage(png, "image/png")).isEqualTo("image/png");
         assertThatThrownBy(() -> MarketImages.requireImage(new byte[] {1, 2, 3}, "image/jpeg"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.INVALID_IMAGE);

@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -13,6 +14,7 @@ public class LocalImageStorage implements ImageStorage {
 
     private final Path root;
 
+    @Autowired
     public LocalImageStorage(@Value("${app.market.image-dir:./data/market-images}") String directory) {
         this(Path.of(directory));
     }
@@ -25,13 +27,45 @@ public class LocalImageStorage implements ImageStorage {
     public void store(String key, byte[] content, String contentType) {
         Path target = path(key);
         Path typeFile = typePath(target);
-        Path temporary = target.resolveSibling(target.getFileName() + ".tmp");
+        Path contentTemporary = target.resolveSibling(target.getFileName() + ".tmp");
+        Path typeTemporary = target.resolveSibling(target.getFileName() + ".type.tmp");
+        Path contentBackup = target.resolveSibling(target.getFileName() + ".bak");
+        Path typeBackup = target.resolveSibling(target.getFileName() + ".type.bak");
         try {
             Files.createDirectories(target.getParent());
-            Files.write(temporary, content);
-            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            Files.writeString(typeFile, contentType);
+            Files.write(contentTemporary, content);
+            Files.writeString(typeTemporary, contentType);
+            boolean hadContent = Files.exists(target);
+            boolean hadType = Files.exists(typeFile);
+            if (hadContent) {
+                Files.move(target, contentBackup, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+            if (hadType) {
+                Files.move(typeFile, typeBackup, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }
+            try {
+                Files.move(contentTemporary, target, StandardCopyOption.ATOMIC_MOVE);
+                Files.move(typeTemporary, typeFile, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException moveFailure) {
+                Files.deleteIfExists(target);
+                Files.deleteIfExists(typeFile);
+                if (hadContent) {
+                    Files.move(contentBackup, target, StandardCopyOption.ATOMIC_MOVE);
+                }
+                if (hadType) {
+                    Files.move(typeBackup, typeFile, StandardCopyOption.ATOMIC_MOVE);
+                }
+                throw moveFailure;
+            }
+            Files.deleteIfExists(contentBackup);
+            Files.deleteIfExists(typeBackup);
         } catch (IOException exception) {
+            try {
+                Files.deleteIfExists(contentTemporary);
+                Files.deleteIfExists(typeTemporary);
+            } catch (IOException ignored) {
+                exception.addSuppressed(ignored);
+            }
             throw new IllegalStateException("상품 이미지를 저장하지 못했습니다.", exception);
         }
     }

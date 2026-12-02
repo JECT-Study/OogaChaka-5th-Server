@@ -39,7 +39,8 @@ public final class MarketImages {
             return "image/jpeg";
         }
         if (content.length >= 8
-            && (content[0] & 0xFF) == 0x89 && content[1] == 0x50 && content[2] == 0x4E && content[3] == 0x47) {
+            && (content[0] & 0xFF) == 0x89 && content[1] == 0x50 && content[2] == 0x4E && content[3] == 0x47
+            && content[4] == 0x0D && content[5] == 0x0A && content[6] == 0x1A && content[7] == 0x0A) {
             return "image/png";
         }
         if (content.length >= 12

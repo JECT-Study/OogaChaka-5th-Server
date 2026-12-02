@@ -2,6 +2,7 @@ package com.ject.oogachaka.market.controller;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -69,6 +70,21 @@ class MarketControllerTest {
             .andExpect(status().isCreated())
             .andExpect(header().string("Location", "/api/v1/market/items/301"))
             .andExpect(jsonPath("$.code").value("CREATED"))
+            .andExpect(jsonPath("$.data.itemId").value(301));
+    }
+
+    @Test
+    void 이미지만_바꾸면_요청_본문_없이_수정한다() throws Exception {
+        byte[] image = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF};
+        when(marketService.update(eq(1L), eq(301L), isNull(), any(), eq("image/jpeg"))).thenReturn(item());
+
+        mvc.perform(multipart("/api/v1/market/items/301")
+                .file(new MockMultipartFile("image", "a.jpg", "image/jpeg", image))
+                .with(request -> {
+                    request.setMethod("PATCH");
+                    return request;
+                }))
+            .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.itemId").value(301));
     }
 

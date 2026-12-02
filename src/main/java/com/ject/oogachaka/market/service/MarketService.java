@@ -112,6 +112,8 @@ public class MarketService {
         if (!changed) {
             throw new BusinessException(ErrorCode.INVALID_PRODUCT_REQUEST);
         }
+        // updatedAt은 flush 때 채워진다. 응답이 이전 시각을 반환하지 않도록 먼저 쓴다.
+        marketProductRepository.saveAndFlush(product);
         return MarketItemResponse.from(product);
     }
 

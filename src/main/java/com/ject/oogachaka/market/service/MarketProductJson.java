@@ -26,6 +26,9 @@ final class MarketProductJson {
     }
 
     static ProductPatch parseUpdate(ObjectMapper objectMapper, byte[] body) {
+        if (body == null || body.length == 0) {
+            return new ProductPatch();
+        }
         JsonNode node = readObject(objectMapper, body, UPDATE_FIELDS);
         ProductPatch patch = new ProductPatch();
         if (node.has("name")) {
@@ -90,7 +93,7 @@ final class MarketProductJson {
 
     private static long requiredPrice(JsonNode node) {
         JsonNode price = node.get("price");
-        if (price == null || price.isNull() || !price.isIntegralNumber()) {
+        if (price == null || price.isNull() || !price.isIntegralNumber() || !price.canConvertToLong()) {
             throw new BusinessException(ErrorCode.INVALID_PRODUCT_REQUEST);
         }
         long value = price.longValue();

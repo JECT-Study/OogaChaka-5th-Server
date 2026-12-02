@@ -79,6 +79,15 @@ class MarketServiceTest {
     }
 
     @Test
+    void long_범위를_넘는_가격은_거절한다() {
+        byte[] body = "{\"name\":\"떡\",\"price\":9223372036854775808}".getBytes(StandardCharsets.UTF_8);
+
+        assertThatThrownBy(() -> MarketProductJson.parseCreate(JsonMapper.builder().build(), body))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.INVALID_PRODUCT_REQUEST);
+    }
+
+    @Test
     void 판매_중_상품이_12개면_등록하지_않는다() {
         when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
         when(userService.lockUser(1L)).thenReturn(User.create("부모"));
