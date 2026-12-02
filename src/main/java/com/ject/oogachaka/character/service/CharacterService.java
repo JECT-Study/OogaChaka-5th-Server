@@ -76,7 +76,7 @@ public class CharacterService {
         requireChild(userId);
         String normalized = normalizeName(name);
         userService.lockUser(userId);
-        if (characterRepository.existsByUserId(userId)) {
+        if (!characterRepository.findByUserIdForUpdate(userId).isEmpty()) {
             throw new BusinessException(ErrorCode.CHARACTER_ALREADY_EXISTS);
         }
         Character character = characterRepository.save(Character.create(userId, normalized));
@@ -103,6 +103,8 @@ public class CharacterService {
         requireChild(userId);
         Character character = getCharacter(userId);
         character.rename(normalizeName(name));
+        // updatedAt은 flush 때 채워진다. 응답이 이전 시각을 반환하지 않도록 먼저 쓴다.
+        characterRepository.saveAndFlush(character);
         return CharacterNameResponse.from(character);
     }
 
@@ -131,6 +133,7 @@ public class CharacterService {
     @Transactional
     public EquipmentResponse equip(Long userId, String equipSlot, Long inventoryId) {
         requireChild(userId);
+        userService.lockUser(userId);
         EquipSlot slot = parseSlot(equipSlot, ErrorCode.INVALID_EQUIPMENT_REQUEST, false);
         if (inventoryId == null || inventoryId <= 0) {
             throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
@@ -159,6 +162,7 @@ public class CharacterService {
     @Transactional
     public void unequip(Long userId, String equipSlot) {
         requireChild(userId);
+        userService.lockUser(userId);
         EquipSlot slot = parseSlot(equipSlot, ErrorCode.INVALID_EQUIPMENT_REQUEST, false);
         Character character = getCharacter(userId, ErrorCode.CHARACTER_OR_INVENTORY_NOT_FOUND);
         characterEquipmentRepository.deleteByCharacterIdAndEquipSlot(character.getId(), slot);
@@ -205,6 +209,7 @@ public class CharacterService {
         if (amount <= 0) {
             throw new IllegalArgumentException("경험치는 1 이상이어야 합니다.");
         }
+        userService.lockUser(userId);
         Character character = getCharacter(userId);
         GrowthStage previous = character.getGrowthStage();
         int updated;
@@ -216,7 +221,7 @@ public class CharacterService {
         GrowthStage stage = characterExpProperties.stageOf(updated);
         LocalDateTime hatchedAt = character.getHatchedAt();
         if (previous == GrowthStage.EGG && stage != GrowthStage.EGG && hatchedAt == null) {
-            hatchedAt = LocalDateTime.now();
+            hatchedAt = LocalDateTime.now(ZoneOffset.UTC);
         }
         character.applyGrowth(updated, stage, hatchedAt);
         return new ExpIncreaseResult(character.getId(), previous, stage, updated, previous != stage, hatchedAt);
@@ -233,7 +238,7 @@ public class CharacterService {
         if (item.getPrice() != expectedPrice) {
             throw new BusinessException(ErrorCode.PRICE_CHANGED);
         }
-        if (characterInventoryRepository.existsByUserIdAndCharacterItemId(userId, itemId)) {
+        if (!characterInventoryRepository.findByUserIdAndCharacterItemIdForUpdate(userId, itemId).isEmpty()) {
             throw new BusinessException(ErrorCode.ITEM_ALREADY_OWNED);
         }
         CharacterInventory inventory = characterInventoryRepository.save(CharacterInventory.create(userId, item.getId()));

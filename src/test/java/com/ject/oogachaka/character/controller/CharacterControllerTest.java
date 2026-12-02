@@ -1,5 +1,8 @@
 package com.ject.oogachaka.character.controller;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -113,6 +116,16 @@ class CharacterControllerTest {
         mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"inventoryId\":null}"))
             .andExpect(status().isNoContent());
+    }
+
+    // 소수 inventoryId는 정수로 잘라 다른 소품을 장착하지 않는다.
+    @Test
+    void 소수_인벤토리_번호는_거절한다() throws Exception {
+        mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"inventoryId\":501.9}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("INVALID_EQUIPMENT_REQUEST"));
+        verify(characterService, never()).equip(any(), any(), any());
     }
 
     // 구매는 멱등 키와 기대 가격을 서비스에 넘기고 201을 반환한다.

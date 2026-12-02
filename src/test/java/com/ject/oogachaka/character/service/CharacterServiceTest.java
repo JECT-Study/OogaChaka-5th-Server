@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.assertj.core.api.Assertions.within;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -32,7 +34,13 @@ import com.ject.oogachaka.point.service.PointLedgerEntry;
 import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
+import java.util.TimeZone;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,7 +85,7 @@ class CharacterServiceTest {
     void 알을_생성한다() {
         child();
         when(userService.lockUser(3L)).thenReturn(User.create("차카"));
-        when(characterRepository.existsByUserId(3L)).thenReturn(false);
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of());
         when(characterRepository.save(any(Character.class))).thenAnswer(invocation -> {
             Character character = invocation.getArgument(0);
             ReflectionTestUtils.setField(character, "id", 101L);
@@ -98,7 +106,7 @@ class CharacterServiceTest {
     void 캐릭터가_있으면_다시_만들지_않는다() {
         child();
         when(userService.lockUser(3L)).thenReturn(User.create("차카"));
-        when(characterRepository.existsByUserId(3L)).thenReturn(true);
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(character(0, GrowthStage.EGG)));
 
         assertThatThrownBy(() -> characterService.create(3L, "차근이"))
             .isInstanceOf(BusinessException.class)
@@ -124,20 +132,30 @@ class CharacterServiceTest {
             .isEqualTo(ErrorCode.INVALID_CHARACTER_NAME);
     }
 
-    // 설정 경험치가 알 임계값을 넘으면 부화 시각을 남기고 진화로 표시한다.
+    // 설정 경험치가 알 임계값을 넘으면 부화 시각을 남기고 진화로 표시한다. JVM이 KST여도 부화 시각은 UTC다.
     @Test
     void 미션_경험치가_임계값을_넘으면_부화한다() {
-        Character character = character(80, GrowthStage.EGG);
-        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character));
+        TimeZone original = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"));
+        try {
+            Character character = character(80, GrowthStage.EGG);
+            when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+            when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character));
 
-        ExpIncreaseResult result = characterService.grantMissionExp(3L);
+            ExpIncreaseResult result = characterService.grantMissionExp(3L);
 
-        assertThat(result.previousStage()).isEqualTo(GrowthStage.EGG);
-        assertThat(result.growthStage()).isEqualTo(GrowthStage.BABY);
-        assertThat(result.exp()).isEqualTo(130);
-        assertThat(result.evolved()).isTrue();
-        assertThat(result.hatchedAt()).isNotNull();
-        assertThat(character.getHatchedAt()).isEqualTo(result.hatchedAt());
+            assertThat(result.previousStage()).isEqualTo(GrowthStage.EGG);
+            assertThat(result.growthStage()).isEqualTo(GrowthStage.BABY);
+            assertThat(result.exp()).isEqualTo(130);
+            assertThat(result.evolved()).isTrue();
+            assertThat(result.hatchedAt()).isCloseTo(LocalDateTime.now(ZoneOffset.UTC), within(5, ChronoUnit.SECONDS));
+            assertThat(character.getHatchedAt()).isEqualTo(result.hatchedAt());
+            var order = inOrder(userService, characterRepository);
+            order.verify(userService).lockUser(3L);
+            order.verify(characterRepository).findFirstByUserIdOrderByIdAsc(3L);
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     // 한 번에 여러 단계를 넘어도 최종 단계와 부화 시각만 맞춘다. 성체는 더 올라도 진화하지 않는다.
@@ -204,7 +222,9 @@ class CharacterServiceTest {
         when(userService.lockUser(3L)).thenReturn(User.create("차카"));
         CharacterItem item = item(true);
         when(characterItemRepository.findById(201L)).thenReturn(Optional.of(item));
-        when(characterInventoryRepository.existsByUserIdAndCharacterItemId(3L, 201L)).thenReturn(false, true);
+        CharacterInventory owned = CharacterInventory.create(3L, 201L);
+        when(characterInventoryRepository.findByUserIdAndCharacterItemIdForUpdate(3L, 201L))
+            .thenReturn(List.of(), List.of(owned));
         when(characterInventoryRepository.save(any(CharacterInventory.class))).thenAnswer(invocation -> {
             CharacterInventory inventory = invocation.getArgument(0);
             ReflectionTestUtils.setField(inventory, "id", 501L);
@@ -220,9 +240,27 @@ class CharacterServiceTest {
         assertThat(purchased.inventoryId()).isEqualTo(501L);
         assertThat(purchased.spentPoints()).isEqualTo(300);
         assertThat(purchased.remainingPoints()).isEqualTo(700);
-        assertThatThrownBy(() -> characterService.purchase(3L, 201L, 300L, IDEMPOTENCY_KEY))
+        assertThatThrownBy(() -> characterService.purchase(3L, 201L, 300L, "22222222-2222-2222-2222-222222222222"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.ITEM_ALREADY_OWNED);
+    }
+
+    // flush 전에 응답을 만들면 updatedAt이 이전 값으로 남는다.
+    @Test
+    void 이름_변경_응답은_flush_이후_시각을_반환한다() {
+        child();
+        Character character = character(0, GrowthStage.EGG);
+        ReflectionTestUtils.setField(character, "updatedAt", LocalDateTime.parse("2026-10-01T00:00:00"));
+        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character));
+        when(characterRepository.saveAndFlush(character)).thenAnswer(invocation -> {
+            ReflectionTestUtils.setField(character, "updatedAt", LocalDateTime.parse("2026-10-31T15:30:00"));
+            return character;
+        });
+
+        var response = characterService.rename(3L, "우가");
+
+        assertThat(response.name()).isEqualTo("우가");
+        assertThat(response.updatedAt()).isEqualTo(OffsetDateTime.parse("2026-10-31T15:30:00Z"));
     }
 
     // 화면 가격과 서버 가격이 다르면 차감하지 않는다.
