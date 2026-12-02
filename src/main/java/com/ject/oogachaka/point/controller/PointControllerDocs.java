@@ -22,7 +22,8 @@ public interface PointControllerDocs {
     @Operation(summary = "내 포인트 이력",
         description = "자녀 본인의 적립·사용 이력과 현재 잔액을 최신순으로 반환한다. "
             + "type은 ALL, EARN, SPEND이며 기본은 ALL이다. from 이상 to 미만이고 둘 다 있으면 from이 to보다 앞서야 한다. "
-            + "balance는 필터와 무관한 현재 잔액이다. 조건이 잘못되면 400 INVALID_QUERY_PARAMETER를 반환한다.",
+            + "balance는 필터와 무관한 현재 잔액이다. referenceType은 TASK, CHARACTER, MARKET이다. "
+            + "조건이 잘못되면 400 INVALID_QUERY_PARAMETER를 반환한다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<PointHistoryResponse> getHistory(@Parameter(hidden = true) Long userId, Integer page, Integer size,
                                                   String type, String from, String to);

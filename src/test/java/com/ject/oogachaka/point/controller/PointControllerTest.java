@@ -67,7 +67,7 @@ class PointControllerTest {
     void 이력을_조회하면_잔액과_항목을_반환한다() throws Exception {
         when(pointService.getHistory(3L, 0, 20, "EARN", "2026-10-01T00:00:00Z", null)).thenReturn(
             new PointHistoryResponse(800, List.of(new PointHistoryItemResponse(
-                9L, 100, "TASK_REWARD", "MISSION", 4L, 800, OffsetDateTime.parse("2026-10-29T13:35:00Z"))),
+                9L, 100, "TASK_REWARD", "TASK", 4L, 800, OffsetDateTime.parse("2026-10-29T13:35:00Z"))),
                 0, 20, 1));
 
         mvc.perform(get("/api/v1/points/me/history")
@@ -75,7 +75,7 @@ class PointControllerTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.balance").value(800))
             .andExpect(jsonPath("$.data.items[0].reason").value("TASK_REWARD"))
-            .andExpect(jsonPath("$.data.items[0].referenceType").value("MISSION"))
+            .andExpect(jsonPath("$.data.items[0].referenceType").value("TASK"))
             .andExpect(jsonPath("$.data.totalElements").value(1));
     }
 

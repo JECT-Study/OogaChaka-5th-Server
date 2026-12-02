@@ -60,7 +60,7 @@ class PointServiceTest {
             return history;
         });
 
-        PointLedgerEntry entry = pointService.earn(3L, 100, PointReason.TASK_REWARD, PointReferenceType.MISSION, 4L);
+        PointLedgerEntry entry = pointService.earn(3L, 100, PointReason.TASK_REWARD, PointReferenceType.TASK, 4L);
 
         assertThat(entry.pointHistoryId()).isEqualTo(9L);
         assertThat(entry.amount()).isEqualTo(100);
@@ -69,7 +69,7 @@ class PointServiceTest {
         verify(pointHistRepository).save(saved.capture());
         assertThat(saved.getValue().getAmount()).isEqualTo(100);
         assertThat(saved.getValue().getReason()).isEqualTo(PointReason.TASK_REWARD);
-        assertThat(saved.getValue().getPointReferenceType()).isEqualTo(PointReferenceType.MISSION);
+        assertThat(saved.getValue().getPointReferenceType()).isEqualTo(PointReferenceType.TASK);
         assertThat(saved.getValue().getPointReferenceId()).isEqualTo(4L);
         assertThat(saved.getValue().getAfterPoint()).isEqualTo(100);
     }
@@ -81,11 +81,11 @@ class PointServiceTest {
         when(pointHistRepository.save(any(PointHist.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
         PointLedgerEntry entry = pointService.spend(
-            3L, 40, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET_ORDER, 7L);
+            3L, 40, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, 7L);
 
         assertThat(entry.amount()).isEqualTo(-40);
         assertThat(entry.balance()).isEqualTo(60);
-        assertThat(entry.referenceType()).isEqualTo(PointReferenceType.MARKET_ORDER);
+        assertThat(entry.referenceType()).isEqualTo(PointReferenceType.MARKET);
     }
 
     // 잔액 부족으로 차감이 실패하면 이력을 남기지 않는다.
@@ -94,7 +94,7 @@ class PointServiceTest {
         when(userService.applyPointDelta(3L, -40)).thenThrow(new BusinessException(ErrorCode.INSUFFICIENT_POINTS));
 
         assertThatThrownBy(() -> pointService.spend(
-            3L, 40, PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER_ITEM, 5L))
+            3L, 40, PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER, 5L))
             .isInstanceOf(BusinessException.class)
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.INSUFFICIENT_POINTS);
@@ -104,9 +104,9 @@ class PointServiceTest {
     // 0 이하 금액과 참조 누락은 잔액을 바꾸기 전에 거절한다.
     @Test
     void 금액이나_참조가_없으면_거절한다() {
-        assertThatThrownBy(() -> pointService.earn(3L, 0, PointReason.TASK_REWARD, PointReferenceType.MISSION, 1L))
+        assertThatThrownBy(() -> pointService.earn(3L, 0, PointReason.TASK_REWARD, PointReferenceType.TASK, 1L))
             .isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> pointService.spend(3L, 10, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET_ORDER, null))
+        assertThatThrownBy(() -> pointService.spend(3L, 10, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, null))
             .isInstanceOf(IllegalArgumentException.class);
         verify(userService, never()).applyPointDelta(any(), anyLong());
     }
@@ -118,7 +118,7 @@ class PointServiceTest {
         User user = User.create("차카");
         user.changePoint(500);
         when(userService.getUser(3L)).thenReturn(user);
-        PointHist history = PointHist.create(3L, -500, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET_ORDER, 7L, 500);
+        PointHist history = PointHist.create(3L, -500, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, 7L, 500);
         ReflectionTestUtils.setField(history, "id", 11L);
         ReflectionTestUtils.setField(history, "createdAt", LocalDateTime.parse("2026-10-29T13:40:00"));
         when(pointHistRepository.findAll(org.mockito.ArgumentMatchers.<Specification<PointHist>>any(), any(Pageable.class)))
@@ -132,7 +132,7 @@ class PointServiceTest {
         assertThat(response.items()).hasSize(1);
         assertThat(response.items().get(0).amount()).isEqualTo(-500);
         assertThat(response.items().get(0).reason()).isEqualTo("MARKET_PURCHASE");
-        assertThat(response.items().get(0).referenceType()).isEqualTo("MARKET_ORDER");
+        assertThat(response.items().get(0).referenceType()).isEqualTo("MARKET");
         assertThat(response.items().get(0).createdAt()).isEqualTo(OffsetDateTime.parse("2026-10-29T13:40:00Z"));
     }
 

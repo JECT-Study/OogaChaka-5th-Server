@@ -30,6 +30,7 @@ import org.springframework.transaction.annotation.Transactional;
 /**
  * 포인트 잔액과 point_hist를 한 트랜잭션에서 맞춘다.
  * 미션 보상받기는 earn을, 소품·마켓 구매는 spend를 호출한다. 승인·반려와 보상받기 화면 흐름은 이 서비스가 처리하지 않는다.
+ * referenceType은 TASK(미션 ID), CHARACTER(인벤토리 ID), MARKET(주문 ID)다.
  */
 @Service
 @RequiredArgsConstructor
