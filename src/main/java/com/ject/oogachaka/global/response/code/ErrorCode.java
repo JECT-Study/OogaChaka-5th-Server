@@ -40,7 +40,16 @@ public enum ErrorCode {
     POINT_OVERFLOW(HttpStatus.CONFLICT, "POINT_OVERFLOW", "포인트가 저장 범위를 초과했습니다."),
     PRICE_CHANGED(HttpStatus.CONFLICT, "PRICE_CHANGED", "상품 가격이 변경되었습니다."),
     ITEM_NOT_FOR_SALE(HttpStatus.CONFLICT, "ITEM_NOT_FOR_SALE", "판매 중이 아닌 상품입니다."),
-    IDEMPOTENCY_KEY_CONFLICT(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_CONFLICT", "같은 멱등 키를 다른 요청에 사용할 수 없습니다.");
+    IDEMPOTENCY_KEY_CONFLICT(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_CONFLICT", "같은 멱등 키를 다른 요청에 사용할 수 없습니다."),
+
+    INVALID_CHARACTER_NAME(HttpStatus.BAD_REQUEST, "INVALID_CHARACTER_NAME", "캐릭터 이름이 올바르지 않습니다."),
+    CHARACTER_ALREADY_EXISTS(HttpStatus.CONFLICT, "CHARACTER_ALREADY_EXISTS", "이미 캐릭터가 있습니다."),
+    CHARACTER_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_NOT_FOUND", "캐릭터가 없습니다."),
+    INVALID_EQUIPMENT_REQUEST(HttpStatus.BAD_REQUEST, "INVALID_EQUIPMENT_REQUEST", "장착 요청이 올바르지 않습니다."),
+    CHARACTER_OR_INVENTORY_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_OR_INVENTORY_NOT_FOUND", "캐릭터 또는 보유 소품을 찾을 수 없습니다."),
+    EQUIP_SLOT_MISMATCH(HttpStatus.CONFLICT, "EQUIP_SLOT_MISMATCH", "소품의 장착 부위와 요청한 슬롯이 다릅니다."),
+    CHARACTER_OR_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_OR_ITEM_NOT_FOUND", "캐릭터 또는 소품을 찾을 수 없습니다."),
+    ITEM_ALREADY_OWNED(HttpStatus.CONFLICT, "ITEM_ALREADY_OWNED", "이미 보유한 소품입니다.");
 
     private final HttpStatus httpStatus;
     private final String code;
