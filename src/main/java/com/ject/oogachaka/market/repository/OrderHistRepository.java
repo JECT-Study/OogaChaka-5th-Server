@@ -4,6 +4,7 @@ import com.ject.oogachaka.market.entity.OrderHist;
 import com.ject.oogachaka.market.enums.OrderStatus;
 import jakarta.persistence.LockModeType;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -14,7 +15,14 @@ import org.springframework.data.repository.query.Param;
 
 public interface OrderHistRepository extends JpaRepository<OrderHist, Long> {
 
-    boolean existsByUserIdAndMarketProductId(Long userId, Long marketProductId);
+    /** 사용자 행을 잠근 뒤 호출한다. 잠금 조회라 먼저 커밋된 구매를 스냅샷이 가리지 않는다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("""
+        select history from OrderHist history
+        where history.userId = :userId and history.marketProductId = :marketProductId
+        """)
+    List<OrderHist> findByUserIdAndMarketProductIdForUpdate(@Param("userId") Long userId,
+                                                            @Param("marketProductId") Long marketProductId);
 
     Page<OrderHist> findByUserIdInAndMarketProductIdIsNotNull(Collection<Long> userIds, Pageable pageable);
 

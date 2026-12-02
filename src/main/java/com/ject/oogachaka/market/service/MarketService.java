@@ -29,6 +29,7 @@ import com.ject.oogachaka.point.service.PointLedgerEntry;
 import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.service.UserService;
 import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -125,6 +126,7 @@ public class MarketService {
         product.changeActive(false);
     }
 
+    @Transactional
     public MarketPurchaseResponse purchase(Long userId, Long itemId, Long expectedPrice, String idempotencyKey) {
         FamilyMember child = requireChild(userId);
         if (itemId == null || itemId < 1 || expectedPrice == null || expectedPrice < 1) {
@@ -167,7 +169,7 @@ public class MarketService {
             .orElseThrow(() -> new BusinessException(ErrorCode.MARKET_ORDER_NOT_FOUND));
         requireSameFamily(parent, product.getFamilyId());
         if (order.getStatus() != OrderStatus.FULFILLED) {
-            order.fulfill(userId, LocalDateTime.now());
+            order.fulfill(userId, LocalDateTime.now(ZoneOffset.UTC));
         }
         return MarketFulfillResponse.from(order);
     }
@@ -209,7 +211,7 @@ public class MarketService {
         if (product.getPrice() != expectedPrice) {
             throw new BusinessException(ErrorCode.PRICE_CHANGED);
         }
-        if (orderHistRepository.existsByUserIdAndMarketProductId(child.getUserId(), product.getId())) {
+        if (!orderHistRepository.findByUserIdAndMarketProductIdForUpdate(child.getUserId(), product.getId()).isEmpty()) {
             throw new BusinessException(ErrorCode.MARKET_ITEM_ALREADY_PURCHASED);
         }
         OrderHist order = orderHistRepository.save(OrderHist.createMarketOrder(

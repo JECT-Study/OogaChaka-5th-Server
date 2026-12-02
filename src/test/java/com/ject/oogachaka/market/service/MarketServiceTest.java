@@ -2,6 +2,7 @@ package com.ject.oogachaka.market.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -30,7 +31,12 @@ import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
+import java.util.TimeZone;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -99,7 +105,8 @@ class MarketServiceTest {
         when(userService.lockUser(3L)).thenReturn(User.create("차카"));
         MarketProduct product = product(true, 500);
         when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product));
-        when(orderHistRepository.existsByUserIdAndMarketProductId(3L, 301L)).thenReturn(false, true);
+        when(orderHistRepository.findByUserIdAndMarketProductIdForUpdate(3L, 301L))
+            .thenReturn(List.of(), List.of(OrderHist.createMarketOrder(3L, 301L, "떡볶이", 500, null)));
         when(orderHistRepository.save(any(OrderHist.class))).thenAnswer(invocation -> {
             OrderHist order = invocation.getArgument(0);
             ReflectionTestUtils.setField(order, "id", 701L);
@@ -118,7 +125,7 @@ class MarketServiceTest {
         assertThat(purchased.status()).isEqualTo("PENDING");
         verify(imageStorage).copy("market-items/301", "market-orders/701");
 
-        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 500L, KEY))
+        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 500L, "22222222-2222-2222-2222-222222222222"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.MARKET_ITEM_ALREADY_PURCHASED);
 
@@ -135,14 +142,20 @@ class MarketServiceTest {
         ReflectionTestUtils.setField(order, "id", 701L);
         when(orderHistRepository.findByIdForUpdate(701L)).thenReturn(Optional.of(order));
         when(marketProductRepository.findById(301L)).thenReturn(Optional.of(product(true, 500)));
+        TimeZone original = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"));
+        try {
+            var first = marketService.fulfill(1L, 701L);
+            var second = marketService.fulfill(1L, 701L);
 
-        var first = marketService.fulfill(1L, 701L);
-        var second = marketService.fulfill(1L, 701L);
-
-        assertThat(first.status()).isEqualTo("FULFILLED");
-        assertThat(second.fulfilledAt()).isEqualTo(first.fulfilledAt());
-        assertThat(second.fulfilledBy()).isEqualTo(1L);
-        assertThat(order.getStatus()).isEqualTo(OrderStatus.FULFILLED);
+            assertThat(first.status()).isEqualTo("FULFILLED");
+            assertThat(second.fulfilledAt()).isEqualTo(first.fulfilledAt());
+            assertThat(second.fulfilledBy()).isEqualTo(1L);
+            assertThat(order.getStatus()).isEqualTo(OrderStatus.FULFILLED);
+            assertThat(order.getFulfilledAt()).isCloseTo(LocalDateTime.now(ZoneOffset.UTC), within(5, ChronoUnit.SECONDS));
+        } finally {
+            TimeZone.setDefault(original);
+        }
     }
 
     @Test
