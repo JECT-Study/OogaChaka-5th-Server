@@ -210,8 +210,8 @@ class CharacterServiceTest {
             ReflectionTestUtils.setField(inventory, "id", 501L);
             return inventory;
         });
-        when(pointService.spend(3L, 300, PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER_ITEM, 501L))
-            .thenReturn(new PointLedgerEntry(9L, -300, 700, PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER_ITEM, 501L));
+        when(pointService.spend(3L, 300, PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER, 501L))
+            .thenReturn(new PointLedgerEntry(9L, -300, 700, PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER, 501L));
         when(idempotencyService.execute(eq(3L), eq(CharacterService.PURCHASE_SCOPE), any(), any(), eq(CharacterPurchaseResponse.class), any()))
             .thenAnswer(invocation -> invocation.<Supplier<CharacterPurchaseResponse>>getArgument(5).get());
 

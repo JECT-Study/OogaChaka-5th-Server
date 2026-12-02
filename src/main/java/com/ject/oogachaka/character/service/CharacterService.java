@@ -238,7 +238,7 @@ public class CharacterService {
         }
         CharacterInventory inventory = characterInventoryRepository.save(CharacterInventory.create(userId, item.getId()));
         PointLedgerEntry ledger = pointService.spend(
-            userId, item.getPrice(), PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER_ITEM, inventory.getId());
+            userId, item.getPrice(), PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER, inventory.getId());
         return new CharacterPurchaseResponse(
             inventory.getId(), item.getId(), item.getPrice(), ledger.balance(), OffsetDateTime.now(ZoneOffset.UTC));
     }
