@@ -16,10 +16,10 @@ import com.ject.oogachaka.point.enums.PointReferenceType;
 import com.ject.oogachaka.point.repository.PointHistRepository;
 import com.ject.oogachaka.point.repository.PointHistSpecifications;
 import com.ject.oogachaka.user.service.UserService;
+import java.time.DateTimeException;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
-import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -135,7 +135,7 @@ public class PointService {
         }
         try {
             return OffsetDateTime.parse(value.trim()).withOffsetSameInstant(ZoneOffset.UTC).toLocalDateTime();
-        } catch (DateTimeParseException exception) {
+        } catch (DateTimeException exception) {
             throw new BusinessException(ErrorCode.INVALID_QUERY_PARAMETER);
         }
     }

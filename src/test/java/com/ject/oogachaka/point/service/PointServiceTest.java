@@ -230,6 +230,10 @@ class PointServiceTest {
             .isInstanceOf(BusinessException.class)
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.INVALID_QUERY_PARAMETER);
+        assertThatThrownBy(() -> pointService.getHistory(3L, 0, 20, "ALL", "+999999999-12-31T23:59:59-18:00", null))
+            .isInstanceOf(BusinessException.class)
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.INVALID_QUERY_PARAMETER);
         verify(pointHistRepository, never()).findAll(org.mockito.ArgumentMatchers.<Specification<PointHist>>any(), any(Pageable.class));
     }
 
