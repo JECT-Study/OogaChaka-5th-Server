@@ -49,7 +49,19 @@ public enum ErrorCode {
     CHARACTER_OR_INVENTORY_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_OR_INVENTORY_NOT_FOUND", "캐릭터 또는 보유 소품을 찾을 수 없습니다."),
     EQUIP_SLOT_MISMATCH(HttpStatus.CONFLICT, "EQUIP_SLOT_MISMATCH", "소품의 장착 부위와 요청한 슬롯이 다릅니다."),
     CHARACTER_OR_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_OR_ITEM_NOT_FOUND", "캐릭터 또는 소품을 찾을 수 없습니다."),
-    ITEM_ALREADY_OWNED(HttpStatus.CONFLICT, "ITEM_ALREADY_OWNED", "이미 보유한 소품입니다.");
+    ITEM_ALREADY_OWNED(HttpStatus.CONFLICT, "ITEM_ALREADY_OWNED", "이미 보유한 소품입니다."),
+
+    INVALID_PRODUCT_REQUEST(HttpStatus.BAD_REQUEST, "INVALID_PRODUCT_REQUEST", "상품 정보가 올바르지 않습니다."),
+    INVALID_IMAGE(HttpStatus.BAD_REQUEST, "INVALID_IMAGE", "이미지 파일이 올바르지 않습니다."),
+    IMAGE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "IMAGE_TOO_LARGE", "이미지가 너무 큽니다."),
+    INVALID_ITEM_ID(HttpStatus.BAD_REQUEST, "INVALID_ITEM_ID", "상품 ID가 올바르지 않습니다."),
+    INVALID_PURCHASE_REQUEST(HttpStatus.BAD_REQUEST, "INVALID_PURCHASE_REQUEST", "구매 요청이 올바르지 않습니다."),
+    INVALID_ORDER_ID(HttpStatus.BAD_REQUEST, "INVALID_ORDER_ID", "주문 ID가 올바르지 않습니다."),
+    MARKET_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "MARKET_ITEM_NOT_FOUND", "상품을 찾을 수 없습니다."),
+    MARKET_ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "MARKET_ORDER_NOT_FOUND", "구매 이력을 찾을 수 없습니다."),
+    MARKET_ITEM_ALREADY_PURCHASED(HttpStatus.CONFLICT, "MARKET_ITEM_ALREADY_PURCHASED", "이미 구매한 상품입니다."),
+    MAX_ITEMS_EXCEEDED(HttpStatus.CONFLICT, "MAX_ITEMS_EXCEEDED", "판매 중인 상품은 12개까지 등록할 수 있습니다."),
+    ORDER_NOT_FULFILLABLE(HttpStatus.CONFLICT, "ORDER_NOT_FULFILLABLE", "지급 완료로 바꿀 수 없는 주문입니다.");
 
     private final HttpStatus httpStatus;
     private final String code;
