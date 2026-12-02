@@ -33,7 +33,14 @@ public enum ErrorCode {
 
     FAMILY_ALREADY_JOINED(HttpStatus.CONFLICT, "FAMILY_ALREADY_JOINED", "이미 가족에 속한 사용자입니다."),
     FAMILY_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_NOT_FOUND", "속한 가족이 없습니다."),
-    FAMILY_INVITE_CODE_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_INVITE_CODE_NOT_FOUND", "유효하지 않은 초대코드입니다.");
+    FAMILY_INVITE_CODE_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_INVITE_CODE_NOT_FOUND", "유효하지 않은 초대코드입니다."),
+
+    INVALID_QUERY_PARAMETER(HttpStatus.BAD_REQUEST, "INVALID_QUERY_PARAMETER", "요청 조건이 올바르지 않습니다."),
+    INSUFFICIENT_POINTS(HttpStatus.CONFLICT, "INSUFFICIENT_POINTS", "포인트가 부족합니다."),
+    POINT_OVERFLOW(HttpStatus.CONFLICT, "POINT_OVERFLOW", "포인트가 저장 범위를 초과했습니다."),
+    PRICE_CHANGED(HttpStatus.CONFLICT, "PRICE_CHANGED", "상품 가격이 변경되었습니다."),
+    ITEM_NOT_FOR_SALE(HttpStatus.CONFLICT, "ITEM_NOT_FOR_SALE", "판매 중이 아닌 상품입니다."),
+    IDEMPOTENCY_KEY_CONFLICT(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_CONFLICT", "같은 멱등 키를 다른 요청에 사용할 수 없습니다.");
 
     private final HttpStatus httpStatus;
     private final String code;

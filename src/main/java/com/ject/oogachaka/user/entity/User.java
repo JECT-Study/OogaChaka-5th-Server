@@ -47,4 +47,9 @@ public class User extends BaseTimeEntity {
                 .build();
     }
 
+    /** 잔액 검증을 마친 뒤 포인트를 바꾼다. 검증은 PointService·UserService가 담당한다. */
+    public void changePoint(long point) {
+        this.point = point;
+    }
+
 }
