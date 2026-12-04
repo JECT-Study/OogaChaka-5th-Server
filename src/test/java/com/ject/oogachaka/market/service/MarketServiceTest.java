@@ -226,6 +226,33 @@ class MarketServiceTest {
         assertThat(marketService.loadItemImage(3L, 301L)).isSameAs(stored);
     }
 
+    // 조회 중 이전 파일이 지워졌으면 커밋된 새 경로로 한 번 더 읽는다.
+    @Test
+    void 상품_사진이_교체되었으면_새_경로로_다시_읽는다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        MarketProduct previous = product(true, 500);
+        String newVersion = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        MarketProduct updated = product(true, 500);
+        updated.assignImageUrl("/api/v1/images/market-items/301?v=" + newVersion);
+        when(marketProductRepository.findById(301L)).thenReturn(Optional.of(previous), Optional.of(updated));
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(null);
+        ImageStorage.StoredImage stored = new ImageStorage.StoredImage(PNG, "image/png");
+        when(imageStorage.load("market-items/301/" + newVersion)).thenReturn(stored);
+
+        assertThat(marketService.loadItemImage(3L, 301L)).isSameAs(stored);
+    }
+
+    @Test
+    void 상품_사진이_없으면_조회는_404이다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        when(marketProductRepository.findById(301L)).thenReturn(Optional.of(product(true, 500)));
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(null);
+
+        assertThatThrownBy(() -> marketService.loadItemImage(3L, 301L))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.MARKET_ITEM_NOT_FOUND);
+    }
+
     @Test
     void 자녀는_판매_중지_목록을_보지_못한다() {
         when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
@@ -251,6 +278,7 @@ class MarketServiceTest {
         });
         when(pointService.spend(3L, 500, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, 701L))
             .thenReturn(new PointLedgerEntry(9L, -500, 100, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, 701L));
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(new ImageStorage.StoredImage(JPEG, "image/jpeg"));
         when(idempotencyService.execute(eq(3L), eq(MarketService.PURCHASE_SCOPE), any(), any(), eq(MarketPurchaseResponse.class), any()))
             .thenAnswer(invocation -> invocation.<Supplier<MarketPurchaseResponse>>getArgument(5).get());
 
@@ -281,6 +309,44 @@ class MarketServiceTest {
         complete(TransactionSynchronization.STATUS_ROLLED_BACK);
         verify(imageStorage).delete(snapshotKey.getValue());
         verify(imageStorage, never()).delete(OLD_ITEM_KEY);
+    }
+
+    // 이미지 경로가 없거나 파일이 없으면 주문·차감 전에 거절한다.
+    @Test
+    void 이미지_경로가_없으면_구매하지_않는다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+        MarketProduct product = product(true, 500);
+        product.assignImageUrl(null);
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product));
+        when(orderHistRepository.findByUserIdAndMarketProductIdForUpdate(3L, 301L)).thenReturn(List.of());
+        when(idempotencyService.execute(eq(3L), eq(MarketService.PURCHASE_SCOPE), any(), any(), eq(MarketPurchaseResponse.class), any()))
+            .thenAnswer(invocation -> invocation.<Supplier<MarketPurchaseResponse>>getArgument(5).get());
+
+        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 500L, KEY))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.ITEM_NOT_FOR_SALE);
+        verify(orderHistRepository, never()).save(any());
+        verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+        verify(imageStorage, never()).copy(any(), any());
+    }
+
+    @Test
+    void 이미지_파일이_없으면_구매하지_않는다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product(true, 500)));
+        when(orderHistRepository.findByUserIdAndMarketProductIdForUpdate(3L, 301L)).thenReturn(List.of());
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(null);
+        when(idempotencyService.execute(eq(3L), eq(MarketService.PURCHASE_SCOPE), any(), any(), eq(MarketPurchaseResponse.class), any()))
+            .thenAnswer(invocation -> invocation.<Supplier<MarketPurchaseResponse>>getArgument(5).get());
+
+        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 500L, KEY))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.ITEM_NOT_FOR_SALE);
+        verify(orderHistRepository, never()).save(any());
+        verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+        verify(imageStorage, never()).copy(any(), any());
     }
 
     @Test

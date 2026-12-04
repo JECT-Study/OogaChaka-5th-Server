@@ -234,7 +234,12 @@ public class MarketService {
 
     public StoredImage loadItemImage(Long userId, Long itemId) {
         MarketProduct product = visibleProduct(userId, itemId);
-        return requireStored(itemKey(product), ErrorCode.MARKET_ITEM_NOT_FOUND);
+        StoredImage image = loadStored(itemKey(product));
+        if (image != null) {
+            return image;
+        }
+        // 조회 중에 사진이 교체되어 이전 파일이 지워졌으면 커밋된 새 경로로 한 번 더 읽는다.
+        return requireStored(itemKey(visibleProduct(userId, itemId)), ErrorCode.MARKET_ITEM_NOT_FOUND);
     }
 
     public StoredImage loadOrderImage(Long userId, Long orderId) {
@@ -272,15 +277,16 @@ public class MarketService {
         if (!orderHistRepository.findByUserIdAndMarketProductIdForUpdate(child.getUserId(), product.getId()).isEmpty()) {
             throw new BusinessException(ErrorCode.MARKET_ITEM_ALREADY_PURCHASED);
         }
+        // 경로가 없거나 파일이 없으면 차감·주문 전에 거절한다. 비버전 경로(이관 전 데이터)도 구매하지 않는다.
+        String sourceKey = itemKey(product);
+        if (sourceKey == null || loadStored(sourceKey) == null) {
+            throw new BusinessException(ErrorCode.ITEM_NOT_FOR_SALE);
+        }
         OrderHist order = orderHistRepository.save(OrderHist.createMarketOrder(
             child.getUserId(), product.getId(), product.getName(), product.getPrice(), product.getPurchaseMessage()));
         PointLedgerEntry ledger = pointService.spend(child.getUserId(), product.getPrice(), PointReason.MARKET_PURCHASE,
             PointReferenceType.MARKET, order.getId());
-        // 상품 행을 잠근 뒤 읽은 경로라 커밋된 최신 사진을 복사한다.
-        String sourceKey = itemKey(product);
-        if (sourceKey == null) {
-            throw new IllegalStateException("상품 이미지 경로가 없습니다. itemId=" + product.getId());
-        }
+        // 상품 행을 잠근 뒤 확인한 경로라 커밋된 최신 사진을 복사한다.
         String version = newImageVersion();
         String snapshotKey = orderKey(order.getId(), version);
         deleteImageOnRollback(snapshotKey);
@@ -366,14 +372,15 @@ public class MarketService {
     }
 
     private StoredImage requireStored(String key, ErrorCode missing) {
-        if (key == null) {
-            throw new BusinessException(missing);
-        }
-        StoredImage image = imageStorage.load(key);
+        StoredImage image = loadStored(key);
         if (image == null) {
             throw new BusinessException(missing);
         }
         return image;
+    }
+
+    private StoredImage loadStored(String key) {
+        return key == null ? null : imageStorage.load(key);
     }
 
     private static boolean parseActive(String isActive) {
