@@ -87,35 +87,32 @@ public class CharacterController implements CharacterControllerDocs {
 
     /** JSON 숫자의 소수부와 long 범위를 벗어난 값은 다른 인벤토리로 잘라 장착하지 않는다. */
     private static long exactInventoryId(Number number) {
-        long value;
-        if (number instanceof Double || number instanceof Float) {
-            double raw = number.doubleValue();
-            if (!Double.isFinite(raw) || raw != Math.rint(raw) || raw < 1d || raw > Long.MAX_VALUE) {
-                throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
-            }
-            value = (long) raw;
-        } else if (number instanceof BigDecimal decimal) {
-            value = exactLong(decimal);
-        } else if (number instanceof BigInteger integer) {
-            value = exactLong(integer);
-        } else {
-            value = number.longValue();
-        }
+        long value = exactLong(decimalValue(number));
         if (value <= 0) {
             throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
         }
         return value;
     }
 
-    private static long exactLong(BigDecimal value) {
+    private static BigDecimal decimalValue(Number number) {
+        if (number instanceof BigDecimal decimal) {
+            return decimal;
+        }
+        if (number instanceof BigInteger integer) {
+            return new BigDecimal(integer);
+        }
+        if (number instanceof Long || number instanceof Integer
+                || number instanceof Short || number instanceof Byte) {
+            return BigDecimal.valueOf(number.longValue());
+        }
         try {
-            return value.longValueExact();
-        } catch (ArithmeticException exception) {
+            return new BigDecimal(number.toString());
+        } catch (NumberFormatException exception) {
             throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
         }
     }
 
-    private static long exactLong(BigInteger value) {
+    private static long exactLong(BigDecimal value) {
         try {
             return value.longValueExact();
         } catch (ArithmeticException exception) {
