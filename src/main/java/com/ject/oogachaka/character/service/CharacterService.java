@@ -47,6 +47,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -71,7 +72,13 @@ public class CharacterService {
     private final IdempotencyService idempotencyService;
     private final CharacterExpProperties characterExpProperties;
 
-    @Transactional
+    /**
+     * 자녀의 첫 캐릭터를 만든다. 사용자 행 잠금으로 같은 사용자의 생성 요청을 직렬화하고, 잠금 조회로 먼저 커밋된 캐릭터를 확인한다.
+     * READ COMMITTED로 실행한다. 사용자 ID 인덱스가 없어 잠금 조회가 테이블을 훑어도 조건에 맞지 않는 행의 잠금은 풀고
+     * 간격 잠금(gap lock)도 잡지 않으므로, 서로 다른 사용자의 동시 생성이 데드락에 빠지지 않는다.
+     * 이미 열린 트랜잭션 안에서 부르면 격리 수준 지정은 무시되고 바깥 격리 수준을 따른다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CharacterCreateResponse create(Long userId, String name) {
         requireChild(userId);
         String normalized = normalizeName(name);
@@ -130,7 +137,13 @@ public class CharacterService {
         return PageResponse.of(body, inventories);
     }
 
-    @Transactional
+    /**
+     * 보유한 소품을 슬롯에 장착한다. 사용자 행 잠금으로 같은 사용자의 장착 요청을 직렬화하고, 슬롯을 잠금 조회로 읽어
+     * 빈 슬롯에 같은 소품을 동시에 장착해도 둘 다 성공하고 장착 행은 하나만 남는다.
+     * READ COMMITTED로 실행한다. 빈 슬롯의 잠금 조회가 간격 잠금(gap lock)을 잡지 않으므로, 서로 다른 사용자의 동시 장착이
+     * 데드락에 빠지지 않는다. 이미 열린 트랜잭션 안에서 부르면 격리 수준 지정은 무시되고 바깥 격리 수준을 따른다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public EquipmentResponse equip(Long userId, String equipSlot, Long inventoryId) {
         requireChild(userId);
         userService.lockUser(userId);
@@ -182,13 +195,23 @@ public class CharacterService {
             .toList(), items);
     }
 
-    @Transactional
+    /**
+     * 소품을 한 번 구매한다. 같은 멱등 키의 재요청은 저장된 최초 응답을 돌려준다.
+     * READ COMMITTED로 실행한다. 사용자 행 잠금으로 같은 사용자의 요청을 직렬화하면 일반 조회도 앞선 커밋을 보므로
+     * 멱등 기록을 잠금 읽기 없이 확인하고, gap lock이 없어 서로 다른 사용자의 동시 구매가 데드락에 빠지지 않는다.
+     * 컨트롤러는 바깥 트랜잭션 없이 호출한다. 이미 열린 트랜잭션 안에서 부르면 격리 수준 지정은 무시되고 바깥 격리 수준을 따른다.
+     * 바깥이 REPEATABLE READ이면 같은 키 동시 재요청이 저장된 응답 대신 ITEM_ALREADY_OWNED나 IDEMPOTENCY_KEY_CONFLICT를 받을 수 있고
+     * 다른 사용자와의 데드락 위험도 돌아온다. 중복 소유와 이중 차감은 인벤토리 잠금 조회가 여전히 막는다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CharacterPurchaseResponse purchase(Long userId, Long itemId, Long expectedPrice, String idempotencyKey) {
         requireChild(userId);
         if (itemId == null || itemId <= 0 || expectedPrice == null || expectedPrice <= 0) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         String key = normalizeIdempotencyKey(idempotencyKey);
+        // 멱등 기록 조회 전에 잠근다. 같은 키의 동시 요청이 앞선 커밋을 기다렸다가 저장된 응답을 받는다.
+        userService.lockUser(userId);
         return idempotencyService.execute(userId, PURCHASE_SCOPE, key, itemId + ":" + expectedPrice,
             CharacterPurchaseResponse.class,
             () -> purchaseOnce(userId, itemId, expectedPrice));
@@ -210,7 +233,7 @@ public class CharacterService {
             throw new IllegalArgumentException("경험치는 1 이상이어야 합니다.");
         }
         userService.lockUser(userId);
-        Character character = getCharacter(userId);
+        Character character = getCharacterForUpdate(userId);
         GrowthStage previous = character.getGrowthStage();
         int updated;
         try {
@@ -227,8 +250,8 @@ public class CharacterService {
         return new ExpIncreaseResult(character.getId(), previous, stage, updated, previous != stage, hatchedAt);
     }
 
+    /** purchase가 사용자 행을 잠근 뒤 호출한다. */
     private CharacterPurchaseResponse purchaseOnce(Long userId, Long itemId, Long expectedPrice) {
-        userService.lockUser(userId);
         getCharacter(userId, ErrorCode.CHARACTER_OR_ITEM_NOT_FOUND);
         CharacterItem item = characterItemRepository.findById(itemId)
             .orElseThrow(() -> new BusinessException(ErrorCode.CHARACTER_OR_ITEM_NOT_FOUND));
@@ -301,6 +324,13 @@ public class CharacterService {
     private Character getCharacter(Long userId, ErrorCode missing) {
         return characterRepository.findFirstByUserIdOrderByIdAsc(userId)
             .orElseThrow(() -> new BusinessException(missing));
+    }
+
+    /** 사용자 행을 잠근 뒤 호출한다. 일반 조회는 잠금 전 스냅샷을 읽으므로 잠금 조회로 최신 경험치를 읽는다. */
+    private Character getCharacterForUpdate(Long userId) {
+        return characterRepository.findByUserIdForUpdate(userId).stream()
+            .findFirst()
+            .orElseThrow(() -> new BusinessException(ErrorCode.CHARACTER_NOT_FOUND));
     }
 
     private void requireChild(Long userId) {
