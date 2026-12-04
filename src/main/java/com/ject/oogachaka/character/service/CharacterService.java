@@ -82,8 +82,8 @@ public class CharacterService {
 
     /**
      * 자녀의 첫 캐릭터를 만든다. 사용자 행 잠금으로 같은 사용자의 생성 요청을 직렬화하고, 잠금 조회로 먼저 커밋된 캐릭터를 확인한다.
-     * READ COMMITTED로 실행한다. 사용자 ID 인덱스가 없어 잠금 조회가 테이블을 훑어도 조건에 맞지 않는 행의 잠금은 풀고
-     * 간격 잠금(gap lock)도 잡지 않으므로, 서로 다른 사용자의 동시 생성이 데드락에 빠지지 않는다.
+     * READ COMMITTED로 실행한다. 잠금 조회는 {@code idx_characters_user_id}로 해당 사용자 범위만 잠그고,
+     * 간격 잠금은 잡지 않으므로 서로 다른 사용자의 동시 생성이 데드락에 빠지지 않는다.
      * 이미 열린 트랜잭션 안에서 부르면 격리 수준 지정은 무시되고 바깥 격리 수준을 따른다.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -116,7 +116,8 @@ public class CharacterService {
     /**
      * 이름을 바꾼다. 사용자 행을 잠근 뒤 캐릭터를 잠금 조회로 읽는다.
      * 이름만 바꿔도 기본 UPDATE는 경험치·단계·부화 시각을 함께 쓰므로, 먼저 일반 조회하면 그 사이 커밋된 성장을 덮어쓴다.
-     * READ COMMITTED로 실행한다. 사용자 ID 인덱스가 없는 잠금 조회가 간격 잠금을 잡지 않아 다른 사용자의 생성·장착과 데드락이 나지 않는다.
+     * READ COMMITTED로 실행한다. 잠금 조회는 {@code idx_characters_user_id}로 해당 사용자 범위만 잠그고
+     * 간격 잠금은 잡지 않아, 다른 사용자의 생성·장착과 데드락이 나지 않는다.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public CharacterNameResponse rename(Long userId, String name) {
@@ -246,8 +247,8 @@ public class CharacterService {
     /**
      * 지정한 양만큼 누적 경험치를 올리고, 설정의 임계값에 따라 단계를 맞춘다. amount는 1 이상이다.
      * 사용자 행을 잠근 뒤 {@code getCharacterForUpdate}로 커밋된 최신 경험치를 읽는다.
-     * READ COMMITTED로 실행한다. {@code characters.user_id} 인덱스가 없어 잠금 조회가 테이블을 훑어도
-     * 조건에 맞지 않는 행의 잠금은 풀고 간격 잠금도 잡지 않으므로, 다른 사용자의 캐릭터 변경과 데드락이 나지 않는다.
+     * READ COMMITTED로 실행한다. 잠금 조회는 {@code idx_characters_user_id}로 해당 사용자 범위만 잠그고
+     * 간격 잠금은 잡지 않으므로, 다른 사용자의 캐릭터 변경과 데드락이 나지 않는다.
      * 이미 열린 트랜잭션 안에서 부르면 격리 수준 지정은 무시되고 바깥 격리 수준을 따른다.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
