@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import tools.jackson.databind.json.JsonMapper;
 
 /** 멱등 키가 최초 응답을 재사용하는지, 다른 요청이면 거절하는지 검증한다. 저장소는 목 객체다. */
@@ -80,6 +81,21 @@ class IdempotencyServiceTest {
 
         assertThatThrownBy(() -> idempotencyService.execute(3L, "MARKET_PURCHASE", "key-1", "301:600", Sample.class,
             () -> new Sample(8L, 600)))
+            .isInstanceOf(BusinessException.class)
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.IDEMPOTENCY_KEY_CONFLICT);
+    }
+
+    // 같은 키가 겹쳐 기록 저장이 유일성 제약에 걸리면 409로 바꾼다.
+    @Test
+    void 기록_저장이_충돌하면_거절한다() {
+        when(idempotencyRecordRepository.findByUserIdAndScopeAndIdempotencyKey(3L, "MARKET_PURCHASE", "key-1"))
+            .thenReturn(Optional.empty());
+        when(idempotencyRecordRepository.saveAndFlush(any()))
+            .thenThrow(new DataIntegrityViolationException("uk_idempotency_user_scope_key"));
+
+        assertThatThrownBy(() -> idempotencyService.execute(3L, "MARKET_PURCHASE", "key-1", "301:500", Sample.class,
+            () -> new Sample(7L, 500)))
             .isInstanceOf(BusinessException.class)
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.IDEMPOTENCY_KEY_CONFLICT);

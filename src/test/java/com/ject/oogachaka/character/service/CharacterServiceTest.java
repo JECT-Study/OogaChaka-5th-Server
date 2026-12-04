@@ -133,6 +133,7 @@ class CharacterServiceTest {
     }
 
     // 설정 경험치가 알 임계값을 넘으면 부화 시각을 남기고 진화로 표시한다. JVM이 KST여도 부화 시각은 UTC다.
+    // 사용자 행을 잠근 뒤 캐릭터도 잠금 조회로 읽어 동시에 올린 경험치를 덮어쓰지 않는다.
     @Test
     void 미션_경험치가_임계값을_넘으면_부화한다() {
         TimeZone original = TimeZone.getDefault();
@@ -140,7 +141,7 @@ class CharacterServiceTest {
         try {
             Character character = character(80, GrowthStage.EGG);
             when(userService.lockUser(3L)).thenReturn(User.create("차카"));
-            when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character));
+            when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(character));
 
             ExpIncreaseResult result = characterService.grantMissionExp(3L);
 
@@ -152,7 +153,8 @@ class CharacterServiceTest {
             assertThat(character.getHatchedAt()).isEqualTo(result.hatchedAt());
             var order = inOrder(userService, characterRepository);
             order.verify(userService).lockUser(3L);
-            order.verify(characterRepository).findFirstByUserIdOrderByIdAsc(3L);
+            order.verify(characterRepository).findByUserIdForUpdate(3L);
+            verify(characterRepository, never()).findFirstByUserIdOrderByIdAsc(any());
         } finally {
             TimeZone.setDefault(original);
         }
@@ -162,7 +164,7 @@ class CharacterServiceTest {
     @Test
     void 여러_단계를_넘기거나_성체면_단계를_유지한다() {
         Character egg = character(0, GrowthStage.EGG);
-        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(egg));
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));
         ExpIncreaseResult jumped = characterService.increaseExp(3L, 450);
         assertThat(jumped.growthStage()).isEqualTo(GrowthStage.ADULT);
         assertThat(jumped.evolved()).isTrue();
@@ -172,6 +174,16 @@ class CharacterServiceTest {
         assertThat(stayed.growthStage()).isEqualTo(GrowthStage.ADULT);
         assertThat(stayed.evolved()).isFalse();
         assertThat(stayed.hatchedAt()).isEqualTo(jumped.hatchedAt());
+    }
+
+    // 캐릭터가 없으면 경험치를 올리지 않는다.
+    @Test
+    void 캐릭터가_없으면_경험치를_올리지_않는다() {
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of());
+
+        assertThatThrownBy(() -> characterService.increaseExp(3L, 50))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.CHARACTER_NOT_FOUND);
     }
 
     // 판매가 중지된 소품도 보유자면 슬롯에 장착한다. 슬롯이 다르면 거절한다.
@@ -215,6 +227,7 @@ class CharacterServiceTest {
     }
 
     // 구매는 포인트를 차감하고 인벤토리를 만든 뒤 같은 소품은 다시 사지 못한다.
+    // 사용자 행 잠금은 멱등 기록 조회보다 먼저 잡는다.
     @Test
     void 소품은_한_번만_구매한다() {
         child();
@@ -243,6 +256,10 @@ class CharacterServiceTest {
         assertThatThrownBy(() -> characterService.purchase(3L, 201L, 300L, "22222222-2222-2222-2222-222222222222"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.ITEM_ALREADY_OWNED);
+        var order = inOrder(userService, idempotencyService);
+        order.verify(userService).lockUser(3L);
+        order.verify(idempotencyService).execute(eq(3L), eq(CharacterService.PURCHASE_SCOPE), eq(IDEMPOTENCY_KEY), any(),
+            eq(CharacterPurchaseResponse.class), any());
     }
 
     // flush 전에 응답을 만들면 updatedAt이 이전 값으로 남는다.
