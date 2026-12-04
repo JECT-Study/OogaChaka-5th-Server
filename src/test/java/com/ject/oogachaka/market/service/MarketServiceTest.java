@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -38,20 +39,31 @@ import java.util.List;
 import java.util.Optional;
 import java.util.TimeZone;
 import java.util.function.Supplier;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.json.JsonMapper;
 
-/** 상품 상한, 1회 구매, 가격 불일치, 지급 완료의 멱등을 검증한다. 저장소와 포인트는 목 객체다. */
+/**
+ * 상품 상한, 1회 구매, 가격 불일치, 지급 완료의 멱등, 이미지 버전 키와 트랜잭션 완료에 따른 파일 정리를 검증한다.
+ * 저장소와 포인트는 목 객체이고, 트랜잭션 완료는 등록된 동기화를 직접 호출해 흉내 낸다.
+ */
 @ExtendWith(MockitoExtension.class)
 class MarketServiceTest {
 
     private static final String KEY = "11111111-1111-1111-1111-111111111111";
     private static final byte[] JPEG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1};
+    private static final byte[] PNG = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1};
+    private static final String OLD_VERSION = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+    private static final String OLD_ITEM_KEY = "market-items/301/" + OLD_VERSION;
 
     @Mock
     private MarketProductRepository marketProductRepository;
@@ -76,6 +88,14 @@ class MarketServiceTest {
     void setUp() {
         marketService = new MarketService(marketProductRepository, orderHistRepository, familyMemberRepository, familyService,
             userService, pointService, idempotencyService, imageStorage, JsonMapper.builder().build());
+        TransactionSynchronizationManager.initSynchronization();
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.clearSynchronization();
+        }
     }
 
     @Test
@@ -87,16 +107,123 @@ class MarketServiceTest {
             .isEqualTo(ErrorCode.INVALID_PRODUCT_REQUEST);
     }
 
+    // 같은 가족의 다른 부모와 겹치지 않도록 가족 행을 잠근 뒤 센다.
     @Test
     void 판매_중_상품이_12개면_등록하지_않는다() {
         when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
-        when(userService.lockUser(1L)).thenReturn(User.create("부모"));
         when(marketProductRepository.countByFamilyIdAndActiveTrue(5L)).thenReturn(12L);
 
         assertThatThrownBy(() -> marketService.create(1L, json("떡볶이", 500), JPEG, "image/jpeg"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.MAX_ITEMS_EXCEEDED);
+        InOrder order = inOrder(familyService, marketProductRepository);
+        order.verify(familyService).lockFamily(5L);
+        order.verify(marketProductRepository).countByFamilyIdAndActiveTrue(5L);
         verify(marketProductRepository, never()).save(any());
+        verify(imageStorage, never()).store(any(), any(), any());
+    }
+
+    // 재활성화도 등록과 같은 가족 잠금을 상품 잠금보다 먼저 잡는다.
+    @Test
+    void 재활성화는_가족을_잠근_뒤_상한을_센다() {
+        when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product(false, 500)));
+        when(marketProductRepository.countByFamilyIdAndActiveTrue(5L)).thenReturn(12L);
+
+        assertThatThrownBy(() -> marketService.update(1L, 301L, "{\"isActive\":true}".getBytes(StandardCharsets.UTF_8), null, null))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.MAX_ITEMS_EXCEEDED);
+        InOrder order = inOrder(familyService, marketProductRepository);
+        order.verify(familyService).lockFamily(5L);
+        order.verify(marketProductRepository).findByIdForUpdate(301L);
+        order.verify(marketProductRepository).countByFamilyIdAndActiveTrue(5L);
+    }
+
+    // 새 상품 사진은 버전 키에 저장하고, 등록이 롤백되면 그 파일을 지운다.
+    @Test
+    void 등록이_롤백되면_저장한_사진을_지운다() {
+        when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        when(marketProductRepository.save(any(MarketProduct.class))).thenAnswer(invocation -> {
+            MarketProduct product = invocation.getArgument(0);
+            ReflectionTestUtils.setField(product, "id", 301L);
+            return product;
+        });
+
+        var created = marketService.create(1L, json("떡볶이", 500), JPEG, "image/jpeg");
+
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(imageStorage).store(key.capture(), eq(JPEG), eq("image/jpeg"));
+        assertThat(key.getValue()).matches("market-items/301/[0-9a-f-]{36}");
+        assertThat(created.imageUrl())
+            .isEqualTo("/api/v1/images/market-items/301?v=" + key.getValue().substring("market-items/301/".length()));
+        verify(imageStorage, never()).delete(any());
+
+        complete(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        verify(imageStorage).delete(key.getValue());
+    }
+
+    // 기존 파일을 덮어쓰지 않고 새 키에 저장한다. 이전 파일은 커밋된 뒤에만 지운다.
+    @Test
+    void 사진을_바꾸면_새_키에_저장하고_이전_파일은_커밋_뒤에_지운다() {
+        when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        MarketProduct product = product(true, 500);
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product));
+
+        var updated = marketService.update(1L, 301L, null, PNG, "image/png");
+
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(imageStorage).store(key.capture(), eq(PNG), eq("image/png"));
+        assertThat(key.getValue()).matches("market-items/301/[0-9a-f-]{36}").isNotEqualTo(OLD_ITEM_KEY);
+        assertThat(updated.imageUrl()).isEqualTo(product.getImageUrl())
+            .isEqualTo("/api/v1/images/market-items/301?v=" + key.getValue().substring("market-items/301/".length()));
+        verify(marketProductRepository).saveAndFlush(product);
+        verify(imageStorage, never()).delete(any());
+
+        complete(TransactionSynchronization.STATUS_COMMITTED);
+
+        verify(imageStorage).delete(OLD_ITEM_KEY);
+        verify(imageStorage, never()).delete(key.getValue());
+    }
+
+    // 롤백되면 DB가 여전히 이전 키를 가리키므로 이전 파일은 두고 새 파일만 지운다.
+    @Test
+    void 사진_수정이_롤백되면_새_파일만_지운다() {
+        when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product(true, 500)));
+
+        marketService.update(1L, 301L, null, PNG, "image/png");
+
+        ArgumentCaptor<String> key = ArgumentCaptor.forClass(String.class);
+        verify(imageStorage).store(key.capture(), eq(PNG), eq("image/png"));
+
+        complete(TransactionSynchronization.STATUS_ROLLED_BACK);
+
+        verify(imageStorage).delete(key.getValue());
+        verify(imageStorage, never()).delete(OLD_ITEM_KEY);
+    }
+
+    // 트랜잭션 밖에서는 롤백 정리를 걸 수 없으므로 파일을 만들기 전에 거절한다.
+    @Test
+    void 트랜잭션_밖에서는_사진을_저장하지_않는다() {
+        TransactionSynchronizationManager.clearSynchronization();
+        when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product(true, 500)));
+
+        assertThatThrownBy(() -> marketService.update(1L, 301L, null, PNG, "image/png"))
+            .isInstanceOf(IllegalStateException.class);
+        verify(imageStorage, never()).store(any(), any(), any());
+    }
+
+    // 조회는 DB에 커밋된 경로의 버전 키를 읽는다.
+    @Test
+    void 상품_사진은_DB가_가리키는_버전_키로_읽는다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        when(marketProductRepository.findById(301L)).thenReturn(Optional.of(product(true, 500)));
+        ImageStorage.StoredImage stored = new ImageStorage.StoredImage(JPEG, "image/jpeg");
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(stored);
+
+        assertThat(marketService.loadItemImage(3L, 301L)).isSameAs(stored);
     }
 
     @Test
@@ -108,6 +235,7 @@ class MarketServiceTest {
             .isEqualTo(ErrorCode.FORBIDDEN);
     }
 
+    // 멱등 기록 조회 전에 사용자 행을 잠그고, 스냅샷은 커밋된 상품 사진 키에서 새 주문 키로 복사한다.
     @Test
     void 같은_상품은_한_번만_사고_가격이_다르면_차감하지_않는다() {
         when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
@@ -130,9 +258,15 @@ class MarketServiceTest {
 
         assertThat(purchased.orderId()).isEqualTo(701L);
         assertThat(purchased.remainingPoints()).isEqualTo(100);
-        assertThat(purchased.productImageUrl()).isEqualTo("/api/v1/images/market-orders/701");
         assertThat(purchased.status()).isEqualTo("PENDING");
-        verify(imageStorage).copy("market-items/301", "market-orders/701");
+        ArgumentCaptor<String> snapshotKey = ArgumentCaptor.forClass(String.class);
+        verify(imageStorage).copy(eq(OLD_ITEM_KEY), snapshotKey.capture());
+        assertThat(snapshotKey.getValue()).matches("market-orders/701/[0-9a-f-]{36}");
+        assertThat(purchased.productImageUrl())
+            .isEqualTo("/api/v1/images/market-orders/701?v=" + snapshotKey.getValue().substring("market-orders/701/".length()));
+        InOrder order = inOrder(userService, idempotencyService);
+        order.verify(userService).lockUser(3L);
+        order.verify(idempotencyService).execute(eq(3L), eq(MarketService.PURCHASE_SCOPE), eq(KEY), any(), any(), any());
 
         assertThatThrownBy(() -> marketService.purchase(3L, 301L, 500L, "22222222-2222-2222-2222-222222222222"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
@@ -142,6 +276,11 @@ class MarketServiceTest {
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.PRICE_CHANGED);
         verify(pointService).spend(any(), anyLong(), any(), any(), any());
+
+        // 구매가 롤백되면 복사한 스냅샷 파일만 지운다.
+        complete(TransactionSynchronization.STATUS_ROLLED_BACK);
+        verify(imageStorage).delete(snapshotKey.getValue());
+        verify(imageStorage, never()).delete(OLD_ITEM_KEY);
     }
 
     @Test
@@ -170,11 +309,20 @@ class MarketServiceTest {
     @Test
     void 이미_중지된_상품은_다시_중지할_수_없다() {
         when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
-        when(marketProductRepository.findById(301L)).thenReturn(Optional.of(product(false, 500)));
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product(false, 500)));
 
         assertThatThrownBy(() -> marketService.deactivate(1L, 301L))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.MARKET_ITEM_NOT_FOUND);
+    }
+
+    /** 트랜잭션 매니저가 커밋·롤백 뒤에 하는 동기화 호출을 흉내 낸다. */
+    private static void complete(int status) {
+        List<TransactionSynchronization> synchronizations = TransactionSynchronizationManager.getSynchronizations();
+        if (status == TransactionSynchronization.STATUS_COMMITTED) {
+            synchronizations.forEach(TransactionSynchronization::afterCommit);
+        }
+        synchronizations.forEach(synchronization -> synchronization.afterCompletion(status));
     }
 
     private static byte[] json(String name, int price) {
@@ -185,7 +333,7 @@ class MarketServiceTest {
         MarketProduct product = MarketProduct.create(5L, 1L, "떡볶이", "설명", price, "멋져");
         ReflectionTestUtils.setField(product, "id", 301L);
         ReflectionTestUtils.setField(product, "active", active);
-        product.assignImageUrl("/api/v1/images/market-items/301");
+        product.assignImageUrl("/api/v1/images/market-items/301?v=" + OLD_VERSION);
         return product;
     }
 }
