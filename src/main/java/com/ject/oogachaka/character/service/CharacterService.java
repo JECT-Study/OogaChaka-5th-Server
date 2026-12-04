@@ -236,8 +236,9 @@ public class CharacterService {
      * 보상받기에서 호출한다. 금액은 설정의 미션당 경험치다.
      * 단계가 바뀌면 evolved가 true이고, 알을 벗어나면 hatchedAt을 한 번 기록한다.
      * 같은 트랜잭션에서 먼저 읽은 깨끗한 캐릭터는 잠근 뒤 최신 커밋 값으로 다시 읽는다. 잠금 전 미반영 변경은 지우지 않는다.
+     * 이 메서드가 트랜잭션을 연다. 바로 아래 메서드를 자기 호출하므로 격리 수준은 여기에 둔다.
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ExpIncreaseResult grantMissionExp(Long userId) {
         return increaseExp(userId, characterExpProperties.getExpPerMission());
     }
@@ -245,8 +246,11 @@ public class CharacterService {
     /**
      * 지정한 양만큼 누적 경험치를 올리고, 설정의 임계값에 따라 단계를 맞춘다. amount는 1 이상이다.
      * 사용자 행을 잠근 뒤 {@code getCharacterForUpdate}로 커밋된 최신 경험치를 읽는다.
+     * READ COMMITTED로 실행한다. {@code characters.user_id} 인덱스가 없어 잠금 조회가 테이블을 훑어도
+     * 조건에 맞지 않는 행의 잠금은 풀고 간격 잠금도 잡지 않으므로, 다른 사용자의 캐릭터 변경과 데드락이 나지 않는다.
+     * 이미 열린 트랜잭션 안에서 부르면 격리 수준 지정은 무시되고 바깥 격리 수준을 따른다.
      */
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public ExpIncreaseResult increaseExp(Long userId, int amount) {
         if (amount <= 0) {
             throw new IllegalArgumentException("경험치는 1 이상이어야 합니다.");
