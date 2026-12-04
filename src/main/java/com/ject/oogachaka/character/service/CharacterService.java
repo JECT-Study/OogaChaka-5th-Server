@@ -235,7 +235,7 @@ public class CharacterService {
     /**
      * 보상받기에서 호출한다. 금액은 설정의 미션당 경험치다.
      * 단계가 바뀌면 evolved가 true이고, 알을 벗어나면 hatchedAt을 한 번 기록한다.
-     * 이 메서드가 연 트랜잭션 안에서만 호출한다. 바깥 트랜잭션에서 캐릭터를 먼저 읽은 뒤 부르면 증가분이 유실될 수 있다.
+     * 같은 트랜잭션에서 먼저 읽은 깨끗한 캐릭터는 잠근 뒤 최신 커밋 값으로 다시 읽는다. 잠금 전 미반영 변경은 지우지 않는다.
      */
     @Transactional
     public ExpIncreaseResult grantMissionExp(Long userId) {
@@ -244,10 +244,7 @@ public class CharacterService {
 
     /**
      * 지정한 양만큼 누적 경험치를 올리고, 설정의 임계값에 따라 단계를 맞춘다. amount는 1 이상이다.
-     * 사용자 행을 잠근 뒤 잠금 조회로 캐릭터를 읽는다. 영속성 컨텍스트에 이미 일반 조회로 올라온 캐릭터는
-     * 잠금 쿼리가 필드를 최신 커밋 값으로 바꾸지 않을 수 있어, 그 경험치에 더하면 앞선 증가분이 사라진다.
-     * refresh로 그 값을 덮으면 이 트랜잭션의 미반영 변경도 지워지므로 하지 않는다.
-     * 호출자는 캐릭터를 읽기 전에 이 메서드를 부르거나, 이 메서드가 새 트랜잭션을 열게 한다.
+     * 사용자 행을 잠근 뒤 {@code getCharacterForUpdate}로 커밋된 최신 경험치를 읽는다.
      */
     @Transactional
     public ExpIncreaseResult increaseExp(Long userId, int amount) {
