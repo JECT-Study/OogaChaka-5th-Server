@@ -32,6 +32,8 @@ import com.ject.oogachaka.point.enums.PointReferenceType;
 import com.ject.oogachaka.point.service.PointLedgerEntry;
 import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.service.UserService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -43,6 +45,11 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.LockMode;
+import org.hibernate.engine.spi.EntityEntry;
+import org.hibernate.engine.spi.PersistenceContext;
+import org.hibernate.engine.spi.SessionImplementor;
+import org.hibernate.persister.entity.EntityPersister;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -71,6 +78,7 @@ public class CharacterService {
     private final FamilyService familyService;
     private final IdempotencyService idempotencyService;
     private final CharacterExpProperties characterExpProperties;
+    private final EntityManager entityManager;
 
     /**
      * 자녀의 첫 캐릭터를 만든다. 사용자 행 잠금으로 같은 사용자의 생성 요청을 직렬화하고, 잠금 조회로 먼저 커밋된 캐릭터를 확인한다.
@@ -113,9 +121,10 @@ public class CharacterService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public CharacterNameResponse rename(Long userId, String name) {
         requireChild(userId);
+        String normalized = normalizeName(name);
         userService.lockUser(userId);
         Character character = getCharacterForUpdate(userId);
-        character.rename(normalizeName(name));
+        character.rename(normalized);
         // updatedAt은 flush 때 채워진다. 응답이 이전 시각을 반환하지 않도록 먼저 쓴다.
         characterRepository.saveAndFlush(character);
         return CharacterNameResponse.from(character);
@@ -339,11 +348,76 @@ public class CharacterService {
             .orElseThrow(() -> new BusinessException(missing));
     }
 
-    /** 사용자 행을 잠근 뒤 호출한다. 일반 조회는 잠금 전 스냅샷을 읽으므로 잠금 조회로 최신 경험치를 읽는다. */
+    /**
+     * 사용자 행을 잠근 뒤 호출한다. 캐릭터 행을 잠그고, 커밋된 최신 값을 담은 캐릭터를 돌려준다.
+     * 일반 조회는 잠금 전 스냅샷을 읽고, 잠금 조회도 이미 관리 중인 엔티티의 필드는 다시 채우지 않으므로
+     * 같은 트랜잭션에서 먼저 읽어 둔 캐릭터는 영속성 컨텍스트의 상태에 따라 다르게 다룬다.
+     * <ul>
+     *   <li>영속성 컨텍스트에 없으면 잠금 조회 한 번으로 읽는다.</li>
+     *   <li>이미 행 잠금을 가졌다면({@link #holdsRowLock}) 그 뒤 변경은 모두 이 영속성 컨텍스트에 있으므로 그대로 쓴다.
+     *       다시 refresh하면 Hibernate가 잠금 절 없이 일반 조회해 스냅샷 값으로 되돌린다.</li>
+     *   <li>잠그지 않고 읽어 둔 깨끗한 캐릭터는 flush 없이 잠금과 함께 다시 읽어 최신 값으로 채운다.</li>
+     *   <li>잠그지 않고 읽은 뒤 아직 flush하지 않은 변경이 있으면 refresh로 그 변경을 지우지 않는다.
+     *       flush 없이 행 잠금만 잡고 현재 값을 그대로 쓴다. 이 변경은 잠금 전에 읽은 값에서 나왔으므로, 그사이 다른
+     *       트랜잭션이 경험치·부화 시각을 커밋했다면 그 값은 반영되지 않고 이 트랜잭션의 값으로 덮어써진다.
+     *       캐릭터 변경은 이 메서드로 잠근 뒤에 해야 한다.</li>
+     * </ul>
+     */
     private Character getCharacterForUpdate(Long userId) {
-        return characterRepository.findByUserIdForUpdate(userId).stream()
-            .findFirst()
-            .orElseThrow(() -> new BusinessException(ErrorCode.CHARACTER_NOT_FOUND));
+        SessionImplementor session = entityManager.unwrap(SessionImplementor.class);
+        PersistenceContext persistenceContext = session.getPersistenceContextInternal();
+        // 영속성 컨텍스트만 확인하고 DB는 조회하지 않는다.
+        Map.Entry<Object, EntityEntry> managed = findManagedCharacter(persistenceContext, userId);
+        if (managed == null) {
+            return characterRepository.findByUserIdForUpdate(userId).stream()
+                .findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.CHARACTER_NOT_FOUND));
+        }
+        Character character = (Character) managed.getKey();
+        EntityEntry entry = managed.getValue();
+        if (holdsRowLock(entry.getLockMode())) {
+            return character;
+        }
+        if (hasUnflushedChanges(entry, character, session)) {
+            entityManager.lock(character, LockModeType.PESSIMISTIC_WRITE);
+            return character;
+        }
+        entityManager.refresh(character, LockModeType.PESSIMISTIC_WRITE);
+        return character;
+    }
+
+    /** 영속성 컨텍스트에서 사용자의 캐릭터를 찾는다. 여럿이면 잠금 조회와 같이 ID가 가장 작은 것이다. */
+    private static Map.Entry<Object, EntityEntry> findManagedCharacter(PersistenceContext persistenceContext, Long userId) {
+        Map.Entry<Object, EntityEntry> found = null;
+        for (Map.Entry<Object, EntityEntry> managed : persistenceContext.reentrantSafeEntityEntries()) {
+            if (managed.getKey() instanceof Character character && userId.equals(character.getUserId())
+                && (found == null || character.getId() < ((Character) found.getKey()).getId())) {
+                found = managed;
+            }
+        }
+        return found;
+    }
+
+    /**
+     * 이 트랜잭션이 캐릭터 행의 배타(X) 잠금을 이미 가졌는지 Hibernate가 엔티티에 기록한 잠금 모드로 판단한다.
+     * PESSIMISTIC_WRITE·PESSIMISTIC_FORCE_INCREMENT는 잠금 조회로 읽은 것이고, WRITE는 이 트랜잭션이 그 행에
+     * UPDATE·INSERT를 실행한 것이다(Hibernate가 UPDATE 뒤 잠금 모드를 WRITE로 바꾼다). InnoDB는 그 X 잠금을
+     * 트랜잭션 끝까지 유지하므로 영속성 컨텍스트의 값이 곧 DB 행의 최신 값이다.
+     */
+    private static boolean holdsRowLock(LockMode lockMode) {
+        return lockMode == LockMode.WRITE
+            || lockMode == LockMode.PESSIMISTIC_WRITE
+            || lockMode == LockMode.PESSIMISTIC_FORCE_INCREMENT;
+    }
+
+    /** 읽어 둔 상태와 현재 값을 비교한다. 읽기 전용 엔티티는 읽어 둔 상태가 없고 flush되지도 않으므로 변경이 없다고 본다. */
+    private static boolean hasUnflushedChanges(EntityEntry entry, Character character, SessionImplementor session) {
+        Object[] loadedState = entry.getLoadedState();
+        if (loadedState == null) {
+            return false;
+        }
+        EntityPersister persister = entry.getPersister();
+        return persister.findDirty(persister.getValues(character), loadedState, character, session) != null;
     }
 
     private void requireChild(Long userId) {

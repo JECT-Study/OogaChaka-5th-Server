@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.assertj.core.api.Assertions.within;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -34,22 +35,35 @@ import com.ject.oogachaka.point.service.PointLedgerEntry;
 import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.TimeZone;
 import java.util.function.Supplier;
+import org.hibernate.LockMode;
+import org.hibernate.engine.spi.EntityEntry;
+import org.hibernate.engine.spi.PersistenceContext;
+import org.hibernate.engine.spi.SessionImplementor;
+import org.hibernate.persister.entity.EntityPersister;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
-/** 캐릭터 생성, 경험치 진화, 장착과 소품 1회 구매를 검증한다. 저장소와 포인트 서비스는 목 객체다. */
+/**
+ * 캐릭터 생성, 경험치 진화, 장착과 소품 1회 구매를 검증한다. 저장소와 포인트 서비스, EntityManager·Hibernate 세션은 목 객체다.
+ * 실제 MySQL 잠금·스냅샷 동작은 CharacterConcurrencyIntegrationTest가 검증한다.
+ */
 @ExtendWith(MockitoExtension.class)
 class CharacterServiceTest {
 
@@ -71,13 +85,24 @@ class CharacterServiceTest {
     private FamilyService familyService;
     @Mock
     private IdempotencyService idempotencyService;
+    @Mock
+    private EntityManager entityManager;
+    @Mock
+    private SessionImplementor session;
+    @Mock
+    private PersistenceContext persistenceContext;
+    @Mock
+    private EntityEntry entityEntry;
+    @Mock
+    private EntityPersister persister;
 
     private CharacterService characterService;
 
     @BeforeEach
     void setUp() {
         characterService = new CharacterService(characterRepository, characterInventoryRepository, characterEquipmentRepository,
-            characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties());
+            characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties(),
+            entityManager);
     }
 
     // 자녀의 첫 캐릭터는 알과 경험치 0으로 만든다.
@@ -141,6 +166,7 @@ class CharacterServiceTest {
         try {
             Character character = character(80, GrowthStage.EGG);
             when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+            givenManagedCharacter(null);
             when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(character));
 
             ExpIncreaseResult result = characterService.grantMissionExp(3L);
@@ -164,6 +190,7 @@ class CharacterServiceTest {
     @Test
     void 여러_단계를_넘기거나_성체면_단계를_유지한다() {
         Character egg = character(0, GrowthStage.EGG);
+        givenManagedCharacter(null);
         when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));
         ExpIncreaseResult jumped = characterService.increaseExp(3L, 450);
         assertThat(jumped.growthStage()).isEqualTo(GrowthStage.ADULT);
@@ -179,11 +206,71 @@ class CharacterServiceTest {
     // 캐릭터가 없으면 경험치를 올리지 않는다.
     @Test
     void 캐릭터가_없으면_경험치를_올리지_않는다() {
+        givenManagedCharacter(null);
         when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of());
 
         assertThatThrownBy(() -> characterService.increaseExp(3L, 50))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.CHARACTER_NOT_FOUND);
+    }
+
+    // 같은 트랜잭션에서 잠그지 않고 읽어 둔 깨끗한 캐릭터(0)는 잠금 조회가 필드를 다시 채우지 않으므로,
+    // flush 없이 잠금과 함께 다시 읽어 다른 트랜잭션이 커밋한 경험치(50)에 더한다.
+    @Test
+    void 읽어_둔_깨끗한_캐릭터는_flush_없이_잠금과_함께_다시_읽어_최신_경험치에_더한다() {
+        Character character = character(0, GrowthStage.EGG);
+        givenManagedCharacter(character);
+        givenEntry(character, LockMode.READ, null);
+        doAnswer(invocation -> {
+            character.applyGrowth(50, GrowthStage.EGG, null);
+            return null;
+        }).when(entityManager).refresh(character, LockModeType.PESSIMISTIC_WRITE);
+
+        ExpIncreaseResult result = characterService.increaseExp(3L, 50);
+
+        assertThat(result.exp()).isEqualTo(100);
+        assertThat(result.growthStage()).isEqualTo(GrowthStage.BABY);
+        assertThat(character.getExp()).isEqualTo(100);
+        var order = inOrder(userService, entityManager);
+        order.verify(userService).lockUser(3L);
+        order.verify(entityManager).refresh(character, LockModeType.PESSIMISTIC_WRITE);
+        verify(entityManager, never()).flush();
+        verify(entityManager, never()).lock(any(), any(LockModeType.class));
+        verify(characterRepository, never()).findByUserIdForUpdate(any());
+    }
+
+    // 잠그지 않고 읽은 뒤 아직 flush하지 않은 변경(경험치 30)이 있으면 refresh로 지우지 않고 행 잠금만 잡아 이어서 더한다.
+    @Test
+    void 반영_전_변경이_있는_캐릭터는_다시_읽지_않고_행만_잠가_합산한다() {
+        Character character = character(30, GrowthStage.EGG);
+        givenManagedCharacter(character);
+        givenEntry(character, LockMode.READ, new int[] {0});
+
+        ExpIncreaseResult result = characterService.increaseExp(3L, 20);
+
+        assertThat(result.exp()).isEqualTo(50);
+        assertThat(character.getExp()).isEqualTo(50);
+        verify(entityManager).lock(character, LockModeType.PESSIMISTIC_WRITE);
+        verify(entityManager, never()).refresh(any(), any(LockModeType.class));
+        verify(entityManager, never()).flush();
+        verify(characterRepository, never()).findByUserIdForUpdate(any());
+    }
+
+    // 이 트랜잭션에서 이미 행 잠금을 가진 캐릭터는 다시 읽지도, 변경 여부를 검사하지도 않고 현재 값(30)에 더한다.
+    // 잠금 조회(PESSIMISTIC_WRITE·PESSIMISTIC_FORCE_INCREMENT)뿐 아니라 UPDATE를 실행한 캐릭터(WRITE)도 잠긴 것이다.
+    @ParameterizedTest
+    @EnumSource(value = LockMode.class, names = {"WRITE", "PESSIMISTIC_WRITE", "PESSIMISTIC_FORCE_INCREMENT"})
+    void 이미_잠근_캐릭터는_다시_읽지_않고_현재_값에_더한다(LockMode lockMode) {
+        Character character = character(30, GrowthStage.EGG);
+        givenManagedCharacter(character);
+        when(entityEntry.getLockMode()).thenReturn(lockMode);
+
+        assertThat(characterService.increaseExp(3L, 20).exp()).isEqualTo(50);
+        verify(entityManager, never()).refresh(any(), any(LockModeType.class));
+        verify(entityManager, never()).lock(any(), any(LockModeType.class));
+        verify(entityManager, never()).flush();
+        verify(characterRepository, never()).findByUserIdForUpdate(any());
+        verify(persister, never()).findDirty(any(), any(), any(), any());
     }
 
     // 판매가 중지된 소품도 보유자면 슬롯에 장착한다. 슬롯이 다르면 거절한다.
@@ -263,12 +350,14 @@ class CharacterServiceTest {
     }
 
     // flush 전에 응답을 만들면 updatedAt이 이전 값으로 남는다.
+    // 모든 열을 UPDATE하므로 성장 결과를 덮어쓰지 않도록 사용자 행을 잠근 뒤 캐릭터도 잠금 조회로 읽는다.
     @Test
     void 이름_변경_응답은_flush_이후_시각을_반환한다() {
         child();
         Character character = character(0, GrowthStage.EGG);
         ReflectionTestUtils.setField(character, "updatedAt", LocalDateTime.parse("2026-10-01T00:00:00"));
         when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+        givenManagedCharacter(null);
         when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(character));
         when(characterRepository.saveAndFlush(character)).thenAnswer(invocation -> {
             ReflectionTestUtils.setField(character, "updatedAt", LocalDateTime.parse("2026-10-31T15:30:00"));
@@ -282,6 +371,8 @@ class CharacterServiceTest {
         var order = inOrder(userService, characterRepository);
         order.verify(userService).lockUser(3L);
         order.verify(characterRepository).findByUserIdForUpdate(3L);
+        order.verify(characterRepository).saveAndFlush(character);
+        verify(characterRepository, never()).findFirstByUserIdOrderByIdAsc(any());
     }
 
     // 화면 가격과 서버 가격이 다르면 차감하지 않는다.
@@ -298,6 +389,28 @@ class CharacterServiceTest {
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.PRICE_CHANGED);
         verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+    }
+
+    /** 영속성 컨텍스트에서 사용자 3의 캐릭터로 찾을 엔티티를 정한다. null이면 아직 관리하지 않는 캐릭터다. */
+    @SuppressWarnings("unchecked")
+    private void givenManagedCharacter(Character managed) {
+        when(entityManager.unwrap(SessionImplementor.class)).thenReturn(session);
+        when(session.getPersistenceContextInternal()).thenReturn(persistenceContext);
+        Map.Entry<Object, EntityEntry>[] entries = managed == null
+            ? new Map.Entry[0]
+            : new Map.Entry[] {Map.entry(managed, entityEntry)};
+        when(persistenceContext.reentrantSafeEntityEntries()).thenReturn(entries);
+    }
+
+    /** 관리 중인 캐릭터의 잠금 모드와 변경 여부(findDirty 결과, null이면 변경 없음)를 정한다. */
+    private void givenEntry(Character character, LockMode lockMode, int[] dirtyProperties) {
+        Object[] loadedState = {character.getExp()};
+        Object[] currentState = {character.getExp()};
+        when(entityEntry.getLockMode()).thenReturn(lockMode);
+        when(entityEntry.getLoadedState()).thenReturn(loadedState);
+        when(entityEntry.getPersister()).thenReturn(persister);
+        when(persister.getValues(character)).thenReturn(currentState);
+        when(persister.findDirty(currentState, loadedState, character, session)).thenReturn(dirtyProperties);
     }
 
     private void child() {

@@ -27,6 +27,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @Service
 @RequiredArgsConstructor
+@Transactional(readOnly = true)
 public class IdempotencyService {
 
     private final IdempotencyRecordRepository idempotencyRecordRepository;
