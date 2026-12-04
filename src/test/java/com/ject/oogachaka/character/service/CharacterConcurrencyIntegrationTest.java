@@ -5,10 +5,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.ject.oogachaka.character.config.CharacterConfig;
 import com.ject.oogachaka.character.dto.CharacterCreateResponse;
 import com.ject.oogachaka.character.dto.CharacterPurchaseResponse;
+import com.ject.oogachaka.character.dto.CharacterNameResponse;
 import com.ject.oogachaka.character.dto.EquipmentResponse;
+import com.ject.oogachaka.character.entity.Character;
 import com.ject.oogachaka.character.entity.CharacterInventory;
 import com.ject.oogachaka.character.entity.CharacterItem;
 import com.ject.oogachaka.character.enums.EquipSlot;
+import com.ject.oogachaka.character.enums.GrowthStage;
 import com.ject.oogachaka.character.repository.CharacterEquipmentRepository;
 import com.ject.oogachaka.character.repository.CharacterInventoryRepository;
 import com.ject.oogachaka.character.repository.CharacterItemRepository;
@@ -40,11 +43,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.context.annotation.Import;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 사용자 행 잠금 뒤의 잠금 조회가 실제 MySQL(기본 REPEATABLE READ)에서 캐릭터 경험치·구매·장착 경합을 막는지 검증한다.
  * 생성·장착·구매는 READ COMMITTED로 실행되므로 서로 다른 사용자의 동시 요청이 gap lock 데드락 없이 끝나는지도 본다.
  * 각 스레드의 호출은 서비스 프록시를 통해 별도 트랜잭션으로 커밋된다.
+ * 같은 트랜잭션 안의 검증에서 다른 트랜잭션의 커밋은 같은 스레드에서 현재 트랜잭션을 잠시 멈추고 새 트랜잭션(REQUIRES_NEW)으로 한다.
  * 멱등 응답 직렬화는 운영과 같은 Jackson 자동 설정을 쓴다.
  */
 @Import({CharacterService.class, CharacterConfig.class, IdempotencyService.class})
@@ -103,6 +109,82 @@ class CharacterConcurrencyIntegrationTest extends MySqlIntegrationTest {
                 .as("round %d", round).containsExactlyInAnyOrder(50, 100);
             assertThat(characterRepository.findFirstByUserIdOrderByIdAsc(childId).orElseThrow().getExp())
                 .as("round %d", round).isEqualTo(100);
+        }
+    }
+
+    // 같은 트랜잭션에서 경험치 0인 캐릭터를 먼저 읽어 둔 뒤 다른 트랜잭션이 50을 커밋해도,
+    // 잠금 이후에는 커밋된 최신 경험치(50)에 더하므로 이 트랜잭션의 50과 합쳐 100이 된다(유실 없음).
+    @Test
+    void 같은_트랜잭션에서_먼저_읽은_캐릭터도_다른_트랜잭션이_올린_경험치를_잃지_않는다() {
+        Long childId = saveChildWithPoint(0);
+        characterService.create(childId, "차근이");
+
+        newTransaction().executeWithoutResult(status -> {
+            assertThat(characterService.getMine(childId).exp()).isZero();
+            increaseExpInOtherTransaction(childId, 50);
+
+            ExpIncreaseResult result = characterService.increaseExp(childId, 50);
+
+            assertThat(result.exp()).isEqualTo(100);
+            assertThat(result.previousStage()).isEqualTo(GrowthStage.EGG);
+            assertThat(result.growthStage()).isEqualTo(GrowthStage.BABY);
+        });
+
+        Character committed = committedCharacter(childId);
+        assertThat(committed.getExp()).isEqualTo(100);
+        assertThat(committed.getGrowthStage()).isEqualTo(GrowthStage.BABY);
+        assertThat(committed.getHatchedAt()).isNotNull();
+    }
+
+    // 같은 트랜잭션에서 잠금 조회로 올린 경험치(30)가 아직 flush되지 않은 채 다시 올리면, 다시 읽어 지우지 않고 이어서 더한다.
+    @Test
+    void 같은_트랜잭션에서_반영_전_경험치_변경이_있으면_유지하고_합산한다() {
+        Long childId = saveChildWithPoint(0);
+        characterService.create(childId, "차근이");
+
+        newTransaction().executeWithoutResult(status -> {
+            assertThat(characterService.increaseExp(childId, 30).exp()).isEqualTo(30);
+
+            assertThat(characterService.increaseExp(childId, 20).exp()).isEqualTo(50);
+        });
+
+        assertThat(committedCharacter(childId).getExp()).isEqualTo(50);
+    }
+
+    // 잠그지 않고 읽은 캐릭터를 같은 트랜잭션에서 바꾼(flush 전) 뒤 경험치를 올려도, refresh로 그 변경을 지우지 않고 이어서 더한다.
+    @Test
+    void 잠그지_않고_읽어_바꾼_캐릭터도_반영_전_변경을_유지하고_합산한다() {
+        Long childId = saveChildWithPoint(0);
+        characterService.create(childId, "차근이");
+
+        newTransaction().executeWithoutResult(status -> {
+            Character character = characterRepository.findFirstByUserIdOrderByIdAsc(childId).orElseThrow();
+            character.applyGrowth(30, GrowthStage.EGG, null);
+
+            assertThat(characterService.increaseExp(childId, 20).exp()).isEqualTo(50);
+        });
+
+        assertThat(committedCharacter(childId).getExp()).isEqualTo(50);
+    }
+
+    // 이름 변경과 부화시키는 경험치 증가가 동시에 실행돼도 서로의 결과를 덮어쓰지 않아 이름·경험치·부화 시각이 모두 남는다.
+    @Test
+    void 이름_변경과_경험치_증가가_동시에_실행돼도_모두_반영된다() throws Exception {
+        for (int round = 0; round < ROUNDS; round++) {
+            Long childId = saveChildWithPoint(0);
+            characterService.create(childId, "차근이");
+
+            List<Outcome<Object>> outcomes = runConcurrently(
+                () -> characterService.rename(childId, "우가"),
+                () -> characterService.increaseExp(childId, 100));
+
+            assertThat(outcomes).as("round %d", round).allSatisfy(outcome -> assertThat(outcome.error()).isNull());
+            assertThat(((CharacterNameResponse) outcomes.get(0).value()).name()).isEqualTo("우가");
+            Character committed = committedCharacter(childId);
+            assertThat(committed.getName()).as("round %d", round).isEqualTo("우가");
+            assertThat(committed.getExp()).as("round %d", round).isEqualTo(100);
+            assertThat(committed.getGrowthStage()).as("round %d", round).isEqualTo(GrowthStage.BABY);
+            assertThat(committed.getHatchedAt()).as("round %d", round).isNotNull();
         }
     }
 
@@ -312,6 +394,18 @@ class CharacterConcurrencyIntegrationTest extends MySqlIntegrationTest {
                     .satisfies(equipment -> assertThat(equipment.getCharacterInventoryId()).isEqualTo(inventoryId));
             }
         }
+    }
+
+    /** 현재 트랜잭션을 멈추고 새 트랜잭션에서 경험치를 올려 커밋한다. 새 트랜잭션은 새 영속성 컨텍스트를 쓴다. */
+    private void increaseExpInOtherTransaction(Long userId, int amount) {
+        TransactionTemplate other = newTransaction();
+        other.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        other.executeWithoutResult(status -> characterService.increaseExp(userId, amount));
+    }
+
+    /** 커밋된 캐릭터를 새 영속성 컨텍스트에서 읽는다. */
+    private Character committedCharacter(Long userId) {
+        return characterRepository.findFirstByUserIdOrderByIdAsc(userId).orElseThrow();
     }
 
     private Long saveItem() {
