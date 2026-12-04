@@ -9,6 +9,11 @@ import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.LockMode;
+import org.hibernate.engine.spi.EntityEntry;
+import org.hibernate.engine.spi.PersistenceContext;
+import org.hibernate.engine.spi.SessionImplementor;
+import org.hibernate.persister.entity.EntityPersister;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -44,18 +49,48 @@ public class UserService {
     /**
      * 포인트 변경 전에 사용자 행을 잠그고, 잠금 조회(select ... for update)로 읽은 최신 잔액을 올린다.
      * MySQL REPEATABLE READ의 일반 조회는 트랜잭션의 첫 조회 시점 스냅샷을 보므로 잔액은 잠금 조회 결과여야 한다.
-     * 이미 잠근 엔티티를 refresh하면 Hibernate가 잠금 절 없이 일반 조회해 스냅샷 값으로 되돌리므로,
-     * 이 트랜잭션에서 아직 잠그지 않았을 때만 미반영 변경을 쓰고 잠금과 함께 다시 읽는다.
-     * 이미 잠갔다면 그 뒤 변경은 모두 이 영속성 컨텍스트에 있으므로 그대로 쓴다.
+     * <ul>
+     *   <li>영속성 컨텍스트에 없으면 잠금 조회 한 번으로 읽는다.</li>
+     *   <li>잠그지 않고 읽어 둔 사용자는 잠금과 함께 다시 읽는다. 이때 flush하지 않는다.
+     *       잠금 전에 바뀐 상태를 쓰면 오래된 값으로 다른 트랜잭션의 커밋을 덮어쓸 수 있으므로,
+     *       그런 변경이 있으면 쓰지도 버리지도 않고 예외를 던진다. 잔액 변경은 이 메서드 뒤에서만 한다.</li>
+     *   <li>이미 잠갔다면 그 뒤 변경은 모두 이 영속성 컨텍스트에 있으므로 그대로 쓴다.
+     *       다시 refresh하면 Hibernate가 잠금 절 없이 일반 조회해 스냅샷 값으로 되돌린다.</li>
+     * </ul>
      */
     @Transactional
     public User lockUser(Long userId) {
-        User user = getUser(userId);
-        if (entityManager.getLockMode(user) != LockModeType.PESSIMISTIC_WRITE) {
-            entityManager.flush();
-            entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
+        SessionImplementor session = entityManager.unwrap(SessionImplementor.class);
+        EntityPersister persister = session.getFactory().getMappingMetamodel().getEntityDescriptor(User.class);
+        PersistenceContext persistenceContext = session.getPersistenceContextInternal();
+        // 영속성 컨텍스트만 확인하고 DB는 조회하지 않는다.
+        User user = (User) persistenceContext.getEntity(session.generateEntityKey(userId, persister));
+        if (user == null) {
+            User locked = entityManager.find(User.class, userId, LockModeType.PESSIMISTIC_WRITE);
+            if (locked == null) {
+                throw new BusinessException(ErrorCode.USER_NOT_FOUND);
+            }
+            return locked;
         }
+        EntityEntry entry = persistenceContext.getEntry(user);
+        if (entry.getLockMode() == LockMode.PESSIMISTIC_WRITE) {
+            return user;
+        }
+        if (hasUnflushedChanges(entry, user, session)) {
+            throw new IllegalStateException("잠금 전에 바뀐 사용자 상태가 있습니다. 사용자 변경은 잠금 뒤에 해야 합니다.");
+        }
+        entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
         return user;
+    }
+
+    /** 읽어 둔 상태와 현재 값을 비교한다. 읽기 전용 엔티티는 읽어 둔 상태가 없고 flush되지도 않으므로 변경이 없다고 본다. */
+    private static boolean hasUnflushedChanges(EntityEntry entry, User user, SessionImplementor session) {
+        Object[] loadedState = entry.getLoadedState();
+        if (loadedState == null) {
+            return false;
+        }
+        EntityPersister persister = entry.getPersister();
+        return persister.findDirty(persister.getValues(user), loadedState, user, session) != null;
     }
 
     /**
