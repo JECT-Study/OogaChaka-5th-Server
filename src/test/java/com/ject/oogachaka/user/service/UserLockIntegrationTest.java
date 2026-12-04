@@ -3,10 +3,15 @@ package com.ject.oogachaka.user.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.ject.oogachaka.point.enums.PointReason;
+import com.ject.oogachaka.point.enums.PointReferenceType;
+import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.support.MySqlIntegrationTest;
 import com.ject.oogachaka.user.entity.User;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
+import org.hibernate.LockMode;
+import org.hibernate.Session;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -22,6 +27,9 @@ class UserLockIntegrationTest extends MySqlIntegrationTest {
 
     @Autowired
     private UserService userService;
+
+    @Autowired
+    private PointService pointService;
 
     @Autowired
     private EntityManager entityManager;
@@ -92,6 +100,32 @@ class UserLockIntegrationTest extends MySqlIntegrationTest {
         });
 
         assertThat(committedPoint(childId)).isEqualTo(20);
+    }
+
+    /*
+     * Codex 지적 예시: 적립 뒤 flush로 UPDATE를 실행하면 Hibernate(EntityEntryImpl.postUpdate)가 잠금 모드를
+     * PESSIMISTIC_WRITE에서 WRITE로 바꾼다. 이를 잠기지 않은 것으로 보면 다음 변경 전에 refresh하고, refresh 뒤에도
+     * WRITE가 남아 그다음 변경이 '잠금 전에 바뀐 상태'로 잘못 거절된다. UPDATE를 실행한 행은 이미 X 잠금이므로
+     * flush 뒤 두 번 더 바꿔도 모두 성공하고 잔액이 이어져야 한다.
+     */
+    @Test
+    void 적립을_flush한_뒤_두_번_더_바꿔도_잔액이_이어진다() {
+        Long childId = saveChildWithPoint(100);
+
+        newTransaction().executeWithoutResult(status -> {
+            assertThat(pointService.earn(childId, 50, PointReason.TASK_REWARD, PointReferenceType.TASK, 1L).balance())
+                .isEqualTo(150);
+            entityManager.flush();
+            User user = userService.getUser(childId);
+            assertThat(entityManager.unwrap(Session.class).getCurrentLockMode(user)).isEqualTo(LockMode.WRITE);
+
+            assertThat(pointService.spend(childId, 30, PointReason.MARKET_PURCHASE, PointReferenceType.MARKET, 2L).balance())
+                .isEqualTo(120);
+            assertThat(pointService.earn(childId, 10, PointReason.TASK_REWARD, PointReferenceType.TASK, 3L).balance())
+                .isEqualTo(130);
+        });
+
+        assertThat(committedPoint(childId)).isEqualTo(130);
     }
 
     /** 현재 트랜잭션을 멈추고 새 트랜잭션에서 잔액을 바꿔 커밋한다. 새 트랜잭션은 새 영속성 컨텍스트를 쓴다. */

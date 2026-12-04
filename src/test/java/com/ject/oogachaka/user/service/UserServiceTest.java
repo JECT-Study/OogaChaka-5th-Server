@@ -22,6 +22,8 @@ import org.hibernate.persister.entity.EntityPersister;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Answers;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -105,13 +107,16 @@ class UserServiceTest {
         verify(entityManager, never()).refresh(any(), any(LockModeType.class));
     }
 
-    // 이 트랜잭션에서 이미 잠근 사용자는 다시 읽지 않는다. 잠금 없는 재조회가 스냅샷 값으로 되돌리기 때문이다.
-    @Test
-    void 이미_잠근_사용자는_다시_읽지_않는다() {
+    // 이 트랜잭션에서 이미 행 잠금을 가진 사용자는 다시 읽지도, 변경 여부를 검사하지도 않는다.
+    // 잠금 조회(PESSIMISTIC_WRITE·PESSIMISTIC_FORCE_INCREMENT)뿐 아니라, 잠근 뒤 바꾼 잔액을 flush해 UPDATE를 실행한
+    // 사용자(Hibernate가 WRITE로 바꾼다)도 잠긴 것이다. 잠금 없는 재조회는 스냅샷 값으로 되돌리기 때문이다.
+    @ParameterizedTest
+    @EnumSource(value = LockMode.class, names = {"WRITE", "PESSIMISTIC_WRITE", "PESSIMISTIC_FORCE_INCREMENT"})
+    void 이미_잠근_사용자는_다시_읽지_않는다(LockMode lockMode) {
         User user = userWithPoint(50);
         givenManagedUser(1L, user);
         when(persistenceContext.getEntry(user)).thenReturn(entityEntry);
-        when(entityEntry.getLockMode()).thenReturn(LockMode.PESSIMISTIC_WRITE);
+        when(entityEntry.getLockMode()).thenReturn(lockMode);
 
         assertThat(userService.applyPointDelta(1L, -40)).isEqualTo(10);
         verify(entityManager, never()).flush();

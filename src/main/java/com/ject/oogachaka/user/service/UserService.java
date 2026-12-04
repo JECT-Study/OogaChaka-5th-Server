@@ -54,7 +54,7 @@ public class UserService {
      *   <li>잠그지 않고 읽어 둔 사용자는 잠금과 함께 다시 읽는다. 이때 flush하지 않는다.
      *       잠금 전에 바뀐 상태를 쓰면 오래된 값으로 다른 트랜잭션의 커밋을 덮어쓸 수 있으므로,
      *       그런 변경이 있으면 쓰지도 버리지도 않고 예외를 던진다. 잔액 변경은 이 메서드 뒤에서만 한다.</li>
-     *   <li>이미 잠갔다면 그 뒤 변경은 모두 이 영속성 컨텍스트에 있으므로 그대로 쓴다.
+     *   <li>이미 행 잠금을 가졌다면({@link #holdsRowLock}) 그 뒤 변경은 모두 이 영속성 컨텍스트에 있으므로 그대로 쓴다.
      *       다시 refresh하면 Hibernate가 잠금 절 없이 일반 조회해 스냅샷 값으로 되돌린다.</li>
      * </ul>
      */
@@ -73,7 +73,7 @@ public class UserService {
             return locked;
         }
         EntityEntry entry = persistenceContext.getEntry(user);
-        if (entry.getLockMode() == LockMode.PESSIMISTIC_WRITE) {
+        if (holdsRowLock(entry.getLockMode())) {
             return user;
         }
         if (hasUnflushedChanges(entry, user, session)) {
@@ -81,6 +81,24 @@ public class UserService {
         }
         entityManager.refresh(user, LockModeType.PESSIMISTIC_WRITE);
         return user;
+    }
+
+    /**
+     * 이 트랜잭션이 사용자 행의 배타(X) 잠금을 이미 가졌는지 Hibernate가 엔티티에 기록한 잠금 모드로 판단한다.
+     * <ul>
+     *   <li>PESSIMISTIC_WRITE·PESSIMISTIC_FORCE_INCREMENT: 잠금 조회(select ... for update)로 읽었다.</li>
+     *   <li>WRITE: 이 트랜잭션이 그 행에 UPDATE나 INSERT를 실행했다. Hibernate는 UPDATE를 실행한 뒤
+     *       EntityEntryImpl.postUpdate에서 잠금 모드를 WRITE로 바꾸고(잠금 조회로 얻은 PESSIMISTIC_WRITE도 덮어쓴다),
+     *       INSERT한 엔티티도 WRITE로 등록한다. InnoDB는 UPDATE·INSERT한 행에 X 잠금을 걸어 트랜잭션 끝까지 유지하므로
+     *       그 뒤 다른 트랜잭션은 이 행을 바꾸지 못하고, 영속성 컨텍스트의 값이 곧 DB 행의 최신 값이다.
+     *       잔액 변경은 잠근 뒤에만 하므로(잠금 전 변경은 예외) WRITE가 된 UPDATE도 잠금 조회 값에서 나온 것이다.</li>
+     * </ul>
+     * 그 밖의 모드(NONE·READ·OPTIMISTIC 등)는 일반 조회로 읽었을 뿐 행 잠금이 없다.
+     */
+    private static boolean holdsRowLock(LockMode lockMode) {
+        return lockMode == LockMode.WRITE
+            || lockMode == LockMode.PESSIMISTIC_WRITE
+            || lockMode == LockMode.PESSIMISTIC_FORCE_INCREMENT;
     }
 
     /** 읽어 둔 상태와 현재 값을 비교한다. 읽기 전용 엔티티는 읽어 둔 상태가 없고 flush되지도 않으므로 변경이 없다고 본다. */
