@@ -18,6 +18,7 @@ import com.ject.oogachaka.global.response.PageResponse;
 import com.ject.oogachaka.market.dto.MarketItemResponse;
 import com.ject.oogachaka.market.dto.MarketPurchaseResponse;
 import com.ject.oogachaka.market.service.MarketService;
+import java.io.IOException;
 import java.time.OffsetDateTime;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
@@ -106,12 +107,38 @@ class MarketControllerTest {
     }
 
     @Test
+    void 파트_읽기_실패는_JSON과_이미지를_구분한다() throws Exception {
+        mvc.perform(multipart("/api/v1/market/items")
+                .file(new UnreadablePart("request", "application/json"))
+                .file(new MockMultipartFile("image", "a.jpg", "image/jpeg", new byte[] {(byte) 0xFF, (byte) 0xD8})))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("INVALID_PRODUCT_REQUEST"));
+
+        mvc.perform(multipart("/api/v1/market/items")
+                .file(new MockMultipartFile("request", "", "application/json", "{\"name\":\"떡볶이\"}".getBytes()))
+                .file(new UnreadablePart("image", "image/jpeg")))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("INVALID_IMAGE"));
+    }
+
+    @Test
     void 빈_구매_목록은_200이다() throws Exception {
         when(marketService.listOrders(1L, null, null, null)).thenReturn(new PageResponse<>(List.of(), 0, 20, 0));
 
         mvc.perform(get("/api/v1/market/orders"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.items").isEmpty());
+    }
+
+    private static final class UnreadablePart extends MockMultipartFile {
+        private UnreadablePart(String name, String contentType) {
+            super(name, "part", contentType, new byte[] {1});
+        }
+
+        @Override
+        public byte[] getBytes() throws IOException {
+            throw new IOException("read failed");
+        }
     }
 
     private static MarketItemResponse item() {

@@ -111,7 +111,7 @@ public class MarketController implements MarketControllerDocs {
         if (contentType != null && !contentType.toLowerCase().startsWith("application/json")) {
             throw new BusinessException(ErrorCode.UNSUPPORTED_MEDIA_TYPE);
         }
-        return bytes(request, true);
+        return readBytes(request, ErrorCode.INVALID_PRODUCT_REQUEST);
     }
 
     private static byte[] bytes(MultipartFile file, boolean required) {
@@ -121,10 +121,14 @@ public class MarketController implements MarketControllerDocs {
             }
             return null;
         }
+        return readBytes(file, ErrorCode.INVALID_IMAGE);
+    }
+
+    private static byte[] readBytes(MultipartFile file, ErrorCode unreadable) {
         try {
             return file.getBytes();
         } catch (IOException exception) {
-            throw new BusinessException(ErrorCode.INVALID_IMAGE);
+            throw new BusinessException(unreadable);
         }
     }
 }
