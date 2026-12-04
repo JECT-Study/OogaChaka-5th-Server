@@ -124,6 +124,16 @@ public class FamilyService {
         return inviteCode.strip().toUpperCase(Locale.ROOT);
     }
 
+    /**
+     * 가족 단위 제한(예: 판매 중 상품 수)을 지키려고 가족 행을 잠근다. 같은 가족의 요청은 커밋까지 순서대로 처리된다.
+     * MySQL REPEATABLE READ의 일반 조회는 첫 조회 시점 스냅샷을 보므로, 잠금 뒤 최신 값이 필요한 조회는 잠금 조회여야 한다.
+     */
+    @Transactional
+    public void lockFamily(Long familyId) {
+        familyRepository.findByIdForUpdate(familyId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_NOT_FOUND));
+    }
+
     public FamilyMember getFamilyMemberByUserId(Long userId) {
         FamilyMember member = familyMemberRepository.findByUserId(userId).orElse(null);
         if (member != null) {

@@ -34,22 +34,36 @@ import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import tools.jackson.databind.ObjectMapper;
 
 /**
  * 가족 보상 상품과 구매 이력. 포인트 차감은 PointService에 맡기고, 같은 상품은 자녀당 한 번만 산다.
  * 상품 사진은 ImageStorage에 두고 응답에는 조회 경로만 넣는다.
+ *
+ * <p>사진은 저장할 때마다 새 버전 키에 두고, DB의 이미지 경로({@code ...?v={version}})가 그 키를 가리킨다.
+ * 조회와 구매 스냅샷 복사는 DB에 커밋된 경로의 키만 쓴다. 이번 요청이 만든 파일은 롤백되면 지우고,
+ * 교체된 이전 파일은 커밋된 뒤에만 지운다. 그래서 파일 저장·삭제는 트랜잭션 안에서만 한다.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class MarketService {
 
     static final String PURCHASE_SCOPE = "MARKET_ITEM_PURCHASE";
+    private static final String ITEM_IMAGE_PATH = "/api/v1/images/market-items/";
+    private static final String ORDER_IMAGE_PATH = "/api/v1/images/market-orders/";
+    private static final String ITEM_IMAGE_KEY = "market-items/";
+    private static final String ORDER_IMAGE_KEY = "market-orders/";
+    private static final String VERSION_PARAMETER = "?v=";
     private static final Sort NEWEST = Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"));
 
     private final MarketProductRepository marketProductRepository;
@@ -62,19 +76,27 @@ public class MarketService {
     private final ImageStorage imageStorage;
     private final ObjectMapper objectMapper;
 
-    @Transactional
+    /**
+     * 상품 등록. 컨트롤러에서 바깥 트랜잭션 없이 호출되며 READ COMMITTED 트랜잭션으로 실행한다.
+     * 같은 가족의 등록·재활성화는 가족 행 잠금으로 직렬화하고, 잠금 뒤 일반 조회로 최신 판매 중 상품 수를 센다.
+     * 간격 잠금이 없어 서로 다른 가족의 동시 등록이 INSERT에서 데드락을 내지 않는다.
+     * 이미 열린 트랜잭션에 참여하면 바깥 격리 수준을 따르므로, 바깥이 REPEATABLE READ면 상한 검사가 스냅샷 값을 볼 수 있다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MarketItemResponse create(Long userId, byte[] requestJson, byte[] image, String imageType) {
         FamilyMember parent = requireParent(userId);
         ProductFields fields = MarketProductJson.parseCreate(objectMapper, requestJson);
         String contentType = MarketImages.requireImage(image, imageType);
-        userService.lockUser(userId);
-        if (marketProductRepository.countByFamilyIdAndActiveTrue(parent.getFamilyId()) >= MarketImages.MAX_ACTIVE_ITEMS) {
-            throw new BusinessException(ErrorCode.MAX_ITEMS_EXCEEDED);
-        }
+        // 같은 가족의 다른 부모와 등록·재활성화가 겹치지 않도록 가족 행을 잠근 뒤 센다.
+        familyService.lockFamily(parent.getFamilyId());
+        requireActiveSlot(parent.getFamilyId());
         MarketProduct product = marketProductRepository.save(MarketProduct.create(
             parent.getFamilyId(), userId, fields.name(), fields.description(), fields.price(), fields.purchaseMessage()));
-        imageStorage.store(itemKey(product.getId()), image, contentType);
-        product.assignImageUrl(itemPath(product.getId()));
+        String version = newImageVersion();
+        storeNewImage(itemKey(product.getId(), version), image, contentType);
+        product.assignImageUrl(itemPath(product.getId(), version));
+        // 이미지 경로는 insert 뒤에 채우므로 updatedAt이 바뀐다. 응답이 이후 조회와 같도록 먼저 쓴다.
+        marketProductRepository.saveAndFlush(product);
         return MarketItemResponse.from(product);
     }
 
@@ -93,7 +115,11 @@ public class MarketService {
         return MarketItemResponse.from(visibleProduct(userId, itemId));
     }
 
-    @Transactional
+    /**
+     * 상품 수정. 재활성화는 등록과 같은 가족 잠금 뒤 판매 중 상품 수를 세므로 등록과 같이 READ COMMITTED로 실행한다.
+     * 이미 열린 트랜잭션에 참여할 때의 동작은 {@link #create}와 같다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MarketItemResponse update(Long userId, Long itemId, byte[] requestJson, byte[] image, String imageType) {
         FamilyMember parent = requireParent(userId);
         if (itemId == null || itemId < 1) {
@@ -101,12 +127,22 @@ public class MarketService {
         }
         ProductPatch patch = MarketProductJson.parseUpdate(objectMapper, requestJson);
         String contentType = image == null ? null : MarketImages.requireImage(image, imageType);
+        if (patch.activePresent() && patch.active()) {
+            // 재활성화는 등록과 같은 가족 잠금을 쓴다. 상품 잠금보다 먼저 잡아 등록과 잠금 순서를 맞춘다.
+            familyService.lockFamily(parent.getFamilyId());
+        }
         MarketProduct product = marketProductRepository.findByIdForUpdate(itemId)
             .orElseThrow(() -> new BusinessException(ErrorCode.MARKET_ITEM_NOT_FOUND));
         requireSameFamily(parent, product.getFamilyId());
         boolean changed = applyPatch(parent, product, patch);
         if (contentType != null) {
-            imageStorage.store(itemKey(product.getId()), image, contentType);
+            String previousKey = itemKey(product);
+            String version = newImageVersion();
+            storeNewImage(itemKey(product.getId(), version), image, contentType);
+            product.assignImageUrl(itemPath(product.getId(), version));
+            if (previousKey != null) {
+                deleteImageAfterCommit(previousKey);
+            }
             changed = true;
         }
         if (!changed) {
@@ -117,24 +153,44 @@ public class MarketService {
         return MarketItemResponse.from(product);
     }
 
-    /** 판매 중지. 이미 중지된 상품은 없는 상품으로 응답한다. */
+    /**
+     * 판매 중지. 이미 중지된 상품은 없는 상품으로 응답한다.
+     * 상품 행을 잠근 뒤 최신 값을 읽는다. 잠금 없이 읽으면 동시에 커밋된 수정(사진 경로 등)을 이전 값으로 덮어쓴다.
+     */
     @Transactional
     public void deactivate(Long userId, Long itemId) {
         FamilyMember parent = requireParent(userId);
-        MarketProduct product = requireFamilyProduct(parent, itemId);
+        if (itemId == null || itemId < 1) {
+            throw new BusinessException(ErrorCode.INVALID_ITEM_ID);
+        }
+        MarketProduct product = marketProductRepository.findByIdForUpdate(itemId)
+            .orElseThrow(() -> new BusinessException(ErrorCode.MARKET_ITEM_NOT_FOUND));
+        requireSameFamily(parent, product.getFamilyId());
         if (!product.isActive()) {
             throw new BusinessException(ErrorCode.MARKET_ITEM_NOT_FOUND);
         }
         product.changeActive(false);
     }
 
-    @Transactional
+    /**
+     * 자녀의 상품 구매. 컨트롤러에서 바깥 트랜잭션 없이 호출되며 READ COMMITTED 트랜잭션으로 실행한다.
+     * 같은 자녀의 요청은 사용자 행 잠금으로 직렬화하고, 일반 조회가 매번 최신 커밋을 보므로 멱등 기록은 잠금 없이 읽는다.
+     * READ COMMITTED는 간격 잠금(gap lock)을 쓰지 않고 조건에 맞지 않은 행의 잠금을 바로 풀어,
+     * 서로 다른 자녀가 동시에 사도 멱등 기록·주문 이력의 INSERT끼리 데드락이 나지 않는다.
+     *
+     * <p>이미 열린 트랜잭션 안에서 호출되면 그 트랜잭션에 참여하고 격리 수준은 바깥 것을 따른다(기본 설정은 격리 수준 불일치를 검사하지 않는다).
+     * 바깥이 REPEATABLE READ면 위 데드락 방지가 적용되지 않고, 같은 키의 겹친 재요청은 저장된 응답 대신 중복 구매(409)로 거절될 수 있다.
+     * 어느 경우에도 같은 상품의 중복 구매와 포인트 이중 차감은 사용자·상품 행 잠금과 주문 잠금 조회로 막힌다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MarketPurchaseResponse purchase(Long userId, Long itemId, Long expectedPrice, String idempotencyKey) {
         FamilyMember child = requireChild(userId);
         if (itemId == null || itemId < 1 || expectedPrice == null || expectedPrice < 1) {
             throw new BusinessException(ErrorCode.INVALID_PURCHASE_REQUEST);
         }
         String key = normalizeIdempotencyKey(idempotencyKey);
+        // 같은 키의 동시 재요청이 앞선 구매의 커밋을 기다렸다가 저장된 응답을 받도록 기록 조회 전에 사용자 행을 잠근다.
+        userService.lockUser(userId);
         return idempotencyService.execute(userId, PURCHASE_SCOPE, key, itemId + ":" + expectedPrice,
             MarketPurchaseResponse.class, () -> purchaseOnce(child, itemId, expectedPrice));
     }
@@ -178,7 +234,7 @@ public class MarketService {
 
     public StoredImage loadItemImage(Long userId, Long itemId) {
         MarketProduct product = visibleProduct(userId, itemId);
-        return requireStored(itemKey(product.getId()), ErrorCode.MARKET_ITEM_NOT_FOUND);
+        return requireStored(itemKey(product), ErrorCode.MARKET_ITEM_NOT_FOUND);
     }
 
     public StoredImage loadOrderImage(Long userId, Long orderId) {
@@ -199,11 +255,11 @@ public class MarketService {
             }
             requireSameFamily(member, product.getFamilyId());
         }
-        return requireStored(orderKey(order.getId()), ErrorCode.MARKET_ORDER_NOT_FOUND);
+        return requireStored(orderKey(order), ErrorCode.MARKET_ORDER_NOT_FOUND);
     }
 
+    /** purchase가 사용자 행을 잠근 뒤 호출한다. */
     private MarketPurchaseResponse purchaseOnce(FamilyMember child, Long itemId, Long expectedPrice) {
-        userService.lockUser(child.getUserId());
         MarketProduct product = marketProductRepository.findByIdForUpdate(itemId)
             .orElseThrow(() -> new BusinessException(ErrorCode.MARKET_ITEM_NOT_FOUND));
         requireSameFamily(child, product.getFamilyId());
@@ -218,17 +274,19 @@ public class MarketService {
         }
         OrderHist order = orderHistRepository.save(OrderHist.createMarketOrder(
             child.getUserId(), product.getId(), product.getName(), product.getPrice(), product.getPurchaseMessage()));
-        String snapshotKey = orderKey(order.getId());
-        imageStorage.copy(itemKey(product.getId()), snapshotKey);
-        order.assignImageUrl(orderPath(order.getId()));
-        try {
-            PointLedgerEntry ledger = pointService.spend(child.getUserId(), product.getPrice(), PointReason.MARKET_PURCHASE,
-                PointReferenceType.MARKET, order.getId());
-            return MarketPurchaseResponse.of(order, ledger.balance());
-        } catch (RuntimeException exception) {
-            imageStorage.delete(snapshotKey);
-            throw exception;
+        PointLedgerEntry ledger = pointService.spend(child.getUserId(), product.getPrice(), PointReason.MARKET_PURCHASE,
+            PointReferenceType.MARKET, order.getId());
+        // 상품 행을 잠근 뒤 읽은 경로라 커밋된 최신 사진을 복사한다.
+        String sourceKey = itemKey(product);
+        if (sourceKey == null) {
+            throw new IllegalStateException("상품 이미지 경로가 없습니다. itemId=" + product.getId());
         }
+        String version = newImageVersion();
+        String snapshotKey = orderKey(order.getId(), version);
+        deleteImageOnRollback(snapshotKey);
+        imageStorage.copy(sourceKey, snapshotKey);
+        order.assignImageUrl(orderPath(order.getId(), version));
+        return MarketPurchaseResponse.of(order, ledger.balance());
     }
 
     private boolean applyPatch(FamilyMember parent, MarketProduct product, ProductPatch patch) {
@@ -250,14 +308,20 @@ public class MarketService {
             changed = true;
         }
         if (patch.activePresent() && patch.active() != product.isActive()) {
-            if (patch.active()
-                && marketProductRepository.countByFamilyIdAndActiveTrue(parent.getFamilyId()) >= MarketImages.MAX_ACTIVE_ITEMS) {
-                throw new BusinessException(ErrorCode.MAX_ITEMS_EXCEEDED);
+            if (patch.active()) {
+                requireActiveSlot(parent.getFamilyId());
             }
             product.changeActive(patch.active());
             changed = true;
         }
         return changed;
+    }
+
+    /** READ COMMITTED 트랜잭션에서 가족 행을 잠근 뒤 호출한다. */
+    private void requireActiveSlot(Long familyId) {
+        if (marketProductRepository.countByFamilyIdAndActiveTrue(familyId) >= MarketImages.MAX_ACTIVE_ITEMS) {
+            throw new BusinessException(ErrorCode.MAX_ITEMS_EXCEEDED);
+        }
     }
 
     private MarketProduct visibleProduct(Long userId, Long itemId) {
@@ -302,6 +366,9 @@ public class MarketService {
     }
 
     private StoredImage requireStored(String key, ErrorCode missing) {
+        if (key == null) {
+            throw new BusinessException(missing);
+        }
         StoredImage image = imageStorage.load(key);
         if (image == null) {
             throw new BusinessException(missing);
@@ -344,19 +411,93 @@ public class MarketService {
         }
     }
 
-    private static String itemKey(Long itemId) {
-        return "market-items/" + itemId;
+    /** 새 키에 저장한다. 저장 전에 롤백 정리를 걸어 저장 도중 실패해도 남은 파일을 지운다. */
+    private void storeNewImage(String key, byte[] content, String contentType) {
+        deleteImageOnRollback(key);
+        imageStorage.store(key, content, contentType);
     }
 
-    private static String orderKey(Long orderId) {
-        return "market-orders/" + orderId;
+    /** 이번 요청이 만든 파일은 트랜잭션이 롤백되면 지운다. 결과를 모르는 완료(STATUS_UNKNOWN)는 참조될 수 있어 남긴다. */
+    private void deleteImageOnRollback(String key) {
+        registerImageCleanup(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                if (status == STATUS_ROLLED_BACK) {
+                    deleteQuietly(key);
+                }
+            }
+        });
     }
 
-    static String itemPath(Long itemId) {
-        return "/api/v1/images/market-items/" + itemId;
+    /** 교체된 이전 파일은 새 경로가 커밋된 뒤에만 지운다. 롤백되면 DB가 여전히 이 파일을 가리킨다. */
+    private void deleteImageAfterCommit(String key) {
+        registerImageCleanup(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                deleteQuietly(key);
+            }
+        });
     }
 
-    static String orderPath(Long orderId) {
-        return "/api/v1/images/market-orders/" + orderId;
+    /** 트랜잭션 밖에서는 정리를 걸 곳이 없어 파일을 만들기 전에 거절한다. */
+    private static void registerImageCleanup(TransactionSynchronization synchronization) {
+        if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+            throw new IllegalStateException("상품 이미지 파일은 트랜잭션 안에서만 저장·삭제한다.");
+        }
+        TransactionSynchronizationManager.registerSynchronization(synchronization);
+    }
+
+    /** 트랜잭션이 끝난 뒤라 실패를 요청 결과로 돌릴 수 없다. 참조 없는 파일이 남는 것이므로 기록만 한다. */
+    private void deleteQuietly(String key) {
+        try {
+            imageStorage.delete(key);
+        } catch (RuntimeException exception) {
+            log.warn("상품 이미지 파일을 지우지 못했습니다. key={}", key, exception);
+        }
+    }
+
+    private static String newImageVersion() {
+        return UUID.randomUUID().toString();
+    }
+
+    private static String itemKey(Long itemId, String version) {
+        return ITEM_IMAGE_KEY + itemId + "/" + version;
+    }
+
+    private static String orderKey(Long orderId, String version) {
+        return ORDER_IMAGE_KEY + orderId + "/" + version;
+    }
+
+    static String itemPath(Long itemId, String version) {
+        return ITEM_IMAGE_PATH + itemId + VERSION_PARAMETER + version;
+    }
+
+    static String orderPath(Long orderId, String version) {
+        return ORDER_IMAGE_PATH + orderId + VERSION_PARAMETER + version;
+    }
+
+    /** DB에 커밋된 상품 이미지 경로가 가리키는 저장 키. 경로가 없거나 형식이 다르면 null이다. */
+    private static String itemKey(MarketProduct product) {
+        String version = version(product.getImageUrl(), ITEM_IMAGE_PATH + product.getId());
+        return version == null ? null : itemKey(product.getId(), version);
+    }
+
+    /** DB에 커밋된 주문 스냅샷 경로가 가리키는 저장 키. 경로가 없거나 형식이 다르면 null이다. */
+    private static String orderKey(OrderHist order) {
+        String version = version(order.getProductImageUrl(), ORDER_IMAGE_PATH + order.getId());
+        return version == null ? null : orderKey(order.getId(), version);
+    }
+
+    private static String version(String imagePath, String pathPrefix) {
+        String prefix = pathPrefix + VERSION_PARAMETER;
+        if (imagePath == null || !imagePath.startsWith(prefix)) {
+            return null;
+        }
+        String version = imagePath.substring(prefix.length());
+        try {
+            return UUID.fromString(version).toString().equals(version) ? version : null;
+        } catch (IllegalArgumentException exception) {
+            return null;
+        }
     }
 }

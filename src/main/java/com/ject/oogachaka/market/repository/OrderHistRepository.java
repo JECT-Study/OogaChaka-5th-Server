@@ -15,7 +15,10 @@ import org.springframework.data.repository.query.Param;
 
 public interface OrderHistRepository extends JpaRepository<OrderHist, Long> {
 
-    /** 사용자 행을 잠근 뒤 호출한다. 잠금 조회라 먼저 커밋된 구매를 스냅샷이 가리지 않는다. */
+    /**
+     * 사용자 행을 잠근 뒤 호출한다. 잠금 조회라 먼저 커밋된 구매를 스냅샷이 가리지 않는다.
+     * 구매는 READ COMMITTED라 사용자 인덱스로 훑은 행 중 조건에 맞지 않는 행의 잠금은 바로 풀리고 간격 잠금도 걸리지 않는다.
+     */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
         select history from OrderHist history
