@@ -129,7 +129,7 @@ class CharacterControllerTest {
         verify(characterService, never()).equip(any(), any(), any());
     }
 
-    // 정수와 같은 소수(501.0)는 Double로 바인딩되어도 정확한 정수면 장착한다.
+    // 정수와 같은 소수(501.0)는 BigDecimal로 받아 정확한 정수면 장착한다.
     @Test
     void 정수와_같은_소수_인벤토리_번호는_장착한다() throws Exception {
         when(characterService.equip(3L, "HEAD", 501L)).thenReturn(new EquipmentResponse("HEAD", 501L, 201L, "노란 모자", null));
@@ -140,11 +140,32 @@ class CharacterControllerTest {
         verify(characterService).equip(3L, "HEAD", 501L);
     }
 
-    // Double 캐스팅이면 long 최댓값이 반올림되어 다른 ID가 될 수 있어 거절한다.
+    // Double로 바인딩되면 1이 되지만, BigDecimal로 받으면 소수 잔여가 남아 거절한다.
     @Test
-    void long_범위를_넘는_소수_인벤토리_번호는_거절한다() throws Exception {
+    void 정밀도가_남은_소수_인벤토리_번호는_거절한다() throws Exception {
+        mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"inventoryId\":1.0000000000000001}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("INVALID_EQUIPMENT_REQUEST"));
+        verify(characterService, never()).equip(any(), any(), any());
+    }
+
+    // BigDecimal로 받으면 long 최댓값은 정확한 정수이므로 장착한다.
+    @Test
+    void long_최댓값_인벤토리_번호는_장착한다() throws Exception {
+        when(characterService.equip(3L, "HEAD", Long.MAX_VALUE))
+            .thenReturn(new EquipmentResponse("HEAD", Long.MAX_VALUE, 201L, "노란 모자", null));
         mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"inventoryId\":9223372036854775807.0}"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.inventoryId").value(9223372036854775807L));
+        verify(characterService).equip(3L, "HEAD", Long.MAX_VALUE);
+    }
+
+    @Test
+    void long_범위를_넘는_인벤토리_번호는_거절한다() throws Exception {
+        mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"inventoryId\":9223372036854775808}"))
             .andExpect(status().isBadRequest())
             .andExpect(jsonPath("$.code").value("INVALID_EQUIPMENT_REQUEST"));
         verify(characterService, never()).equip(any(), any(), any());

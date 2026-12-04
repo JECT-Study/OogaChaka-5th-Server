@@ -8,6 +8,7 @@ import com.ject.oogachaka.character.dto.CharacterNameResponse;
 import com.ject.oogachaka.character.dto.CharacterPurchaseRequest;
 import com.ject.oogachaka.character.dto.CharacterPurchaseResponse;
 import com.ject.oogachaka.character.dto.EquipmentResponse;
+import com.ject.oogachaka.character.dto.EquipmentUpdateRequest;
 import com.ject.oogachaka.character.dto.InventoryItemResponse;
 import com.ject.oogachaka.character.service.CharacterService;
 import com.ject.oogachaka.global.exception.BusinessException;
@@ -16,9 +17,7 @@ import com.ject.oogachaka.global.response.PageResponse;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.global.response.code.SuccessCode;
 import java.math.BigDecimal;
-import java.math.BigInteger;
 import java.net.URI;
-import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -69,47 +68,25 @@ public class CharacterController implements CharacterControllerDocs {
     @PutMapping("/api/v1/characters/me/equipment/{equipSlot}")
     public ResponseEntity<ApiResponse<EquipmentResponse>> updateEquipment(@AuthenticationPrincipal Long userId,
                                                                             @PathVariable String equipSlot,
-                                                                            @RequestBody(required = false) Map<String, Object> body) {
-        if (body == null || !body.containsKey("inventoryId")) {
+                                                                            @RequestBody(required = false) EquipmentUpdateRequest body) {
+        if (body == null || !body.inventoryIdPresent()) {
             throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
         }
-        Object raw = body.get("inventoryId");
-        if (raw == null) {
+        if (body.inventoryId() == null) {
             characterService.unequip(userId, equipSlot);
             return ResponseEntity.noContent().build();
         }
-        if (!(raw instanceof Number number)) {
-            throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
-        }
-        EquipmentResponse equipped = characterService.equip(userId, equipSlot, exactInventoryId(number));
+        EquipmentResponse equipped = characterService.equip(userId, equipSlot, exactInventoryId(body.inventoryId()));
         return ResponseEntity.ok(ApiResponse.success(equipped));
     }
 
     /** JSON 숫자의 소수부와 long 범위를 벗어난 값은 다른 인벤토리로 잘라 장착하지 않는다. */
-    private static long exactInventoryId(Number number) {
-        long value = exactLong(decimalValue(number));
+    private static long exactInventoryId(BigDecimal inventoryId) {
+        long value = exactLong(inventoryId);
         if (value <= 0) {
             throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
         }
         return value;
-    }
-
-    private static BigDecimal decimalValue(Number number) {
-        if (number instanceof BigDecimal decimal) {
-            return decimal;
-        }
-        if (number instanceof BigInteger integer) {
-            return new BigDecimal(integer);
-        }
-        if (number instanceof Long || number instanceof Integer
-                || number instanceof Short || number instanceof Byte) {
-            return BigDecimal.valueOf(number.longValue());
-        }
-        try {
-            return new BigDecimal(number.toString());
-        } catch (NumberFormatException exception) {
-            throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
-        }
     }
 
     private static long exactLong(BigDecimal value) {

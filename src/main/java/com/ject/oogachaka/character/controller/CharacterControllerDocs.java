@@ -8,6 +8,7 @@ import com.ject.oogachaka.character.dto.CharacterNameResponse;
 import com.ject.oogachaka.character.dto.CharacterPurchaseRequest;
 import com.ject.oogachaka.character.dto.CharacterPurchaseResponse;
 import com.ject.oogachaka.character.dto.EquipmentResponse;
+import com.ject.oogachaka.character.dto.EquipmentUpdateRequest;
 import com.ject.oogachaka.character.dto.InventoryItemResponse;
 import com.ject.oogachaka.global.config.OpenApiConfig;
 import com.ject.oogachaka.global.response.ApiResponse;
@@ -16,7 +17,6 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import java.util.Map;
 import org.springframework.http.ResponseEntity;
 
 /** CharacterController의 Swagger 문서. */
@@ -52,7 +52,7 @@ public interface CharacterControllerDocs {
             + "판매 중지된 소품도 보유자면 장착할 수 있다. 다른 사용자 소품은 403 FORBIDDEN이다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ResponseEntity<ApiResponse<EquipmentResponse>> updateEquipment(@Parameter(hidden = true) Long userId,
-                                                                    String equipSlot, Map<String, Object> body);
+                                                                    String equipSlot, EquipmentUpdateRequest body);
 
     @Operation(summary = "소품 카탈로그",
         description = "판매 중인 시스템 소품만 반환하고 isOwned로 보유 여부를 표시한다. 캐릭터가 없으면 404다.",
