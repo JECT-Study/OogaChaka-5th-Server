@@ -116,6 +116,7 @@ class CharacterControllerTest {
         mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
                 .content("{\"inventoryId\":null}"))
             .andExpect(status().isNoContent());
+        verify(characterService).unequip(3L, "HEAD");
     }
 
     // 소수 inventoryId는 정수로 잘라 다른 소품을 장착하지 않는다.

@@ -268,7 +268,8 @@ class CharacterServiceTest {
         child();
         Character character = character(0, GrowthStage.EGG);
         ReflectionTestUtils.setField(character, "updatedAt", LocalDateTime.parse("2026-10-01T00:00:00"));
-        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character));
+        when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(character));
         when(characterRepository.saveAndFlush(character)).thenAnswer(invocation -> {
             ReflectionTestUtils.setField(character, "updatedAt", LocalDateTime.parse("2026-10-31T15:30:00"));
             return character;
@@ -278,6 +279,9 @@ class CharacterServiceTest {
 
         assertThat(response.name()).isEqualTo("우가");
         assertThat(response.updatedAt()).isEqualTo(OffsetDateTime.parse("2026-10-31T15:30:00Z"));
+        var order = inOrder(userService, characterRepository);
+        order.verify(userService).lockUser(3L);
+        order.verify(characterRepository).findByUserIdForUpdate(3L);
     }
 
     // 화면 가격과 서버 가격이 다르면 차감하지 않는다.
