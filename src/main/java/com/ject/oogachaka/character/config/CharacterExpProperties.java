@@ -4,8 +4,9 @@ import com.ject.oogachaka.character.enums.GrowthStage;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /**
- * 경험치 임계값과 미션 1회 지급량. 숫자는 기획 확정 전 기본값이며 application 설정으로만 바꾼다.
+ * 경험치 임계값과 미션 1회 지급량. 숫자는 기획 확정 전 기본값이며, 캐릭터가 생기기 전에만 설정으로 바꾼다.
  * 임계값은 해당 단계에 들어가는 누적 경험치다. EGG는 0이다.
+ * 생긴 뒤에 임계값을 올리면 조회는 저장된 단계를 유지하고, 다음 경험치 지급이 {@link #stageOf}로 단계를 다시 정해 내릴 수 있다.
  */
 @ConfigurationProperties(prefix = "app.character")
 public class CharacterExpProperties {
