@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -31,6 +32,8 @@ import com.ject.oogachaka.point.service.PointLedgerEntry;
 import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
@@ -81,13 +84,15 @@ class MarketServiceTest {
     private IdempotencyService idempotencyService;
     @Mock
     private ImageStorage imageStorage;
+    @Mock
+    private EntityManager entityManager;
 
     private MarketService marketService;
 
     @BeforeEach
     void setUp() {
         marketService = new MarketService(marketProductRepository, orderHistRepository, familyMemberRepository, familyService,
-            userService, pointService, idempotencyService, imageStorage, JsonMapper.builder().build());
+            userService, pointService, idempotencyService, imageStorage, JsonMapper.builder().build(), entityManager);
         TransactionSynchronizationManager.initSynchronization();
     }
 
@@ -240,6 +245,27 @@ class MarketServiceTest {
         when(imageStorage.load("market-items/301/" + newVersion)).thenReturn(stored);
 
         assertThat(marketService.loadItemImage(3L, 301L)).isSameAs(stored);
+    }
+
+    // 같은 영속성 컨텍스트의 상품은 findById가 이전 경로를 그대로 주므로 refresh로 다시 채운다.
+    @Test
+    void 같은_영속성_컨텍스트면_상품을_다시_채워_새_사진을_읽는다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        MarketProduct product = product(true, 500);
+        String newVersion = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        when(marketProductRepository.findById(301L)).thenReturn(Optional.of(product));
+        when(entityManager.contains(product)).thenReturn(true);
+        doAnswer(invocation -> {
+            product.assignImageUrl("/api/v1/images/market-items/301?v=" + newVersion);
+            return null;
+        }).when(entityManager).refresh(product, LockModeType.PESSIMISTIC_READ);
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(null);
+        ImageStorage.StoredImage stored = new ImageStorage.StoredImage(PNG, "image/png");
+        when(imageStorage.load("market-items/301/" + newVersion)).thenReturn(stored);
+
+        assertThat(marketService.loadItemImage(3L, 301L)).isSameAs(stored);
+        verify(entityManager).refresh(product, LockModeType.PESSIMISTIC_READ);
+        verify(marketProductRepository).findById(301L);
     }
 
     @Test

@@ -28,6 +28,8 @@ import com.ject.oogachaka.point.enums.PointReferenceType;
 import com.ject.oogachaka.point.service.PointLedgerEntry;
 import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.service.UserService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -75,6 +77,7 @@ public class MarketService {
     private final IdempotencyService idempotencyService;
     private final ImageStorage imageStorage;
     private final ObjectMapper objectMapper;
+    private final EntityManager entityManager;
 
     /**
      * 상품 등록. 컨트롤러에서 바깥 트랜잭션 없이 호출되며 READ COMMITTED 트랜잭션으로 실행한다.
@@ -238,8 +241,18 @@ public class MarketService {
         if (image != null) {
             return image;
         }
-        // 조회 중에 사진이 교체되어 이전 파일이 지워졌으면 커밋된 새 경로로 한 번 더 읽는다.
-        return requireStored(itemKey(visibleProduct(userId, itemId)), ErrorCode.MARKET_ITEM_NOT_FOUND);
+        // 같은 트랜잭션의 영속성 컨텍스트나 REPEATABLE READ 스냅샷은 교체 전 경로를 들고 있을 수 있다.
+        // 잠금 조회로 커밋된 최신 행을 다시 채운 뒤 새 키를 읽는다.
+        return requireStored(itemKey(reloadProduct(product)), ErrorCode.MARKET_ITEM_NOT_FOUND);
+    }
+
+    /** 관리 중이면 공유 잠금으로 다시 채워 현재 커밋된 경로를 읽는다. 아니면 저장소에서 다시 찾는다. */
+    private MarketProduct reloadProduct(MarketProduct product) {
+        if (entityManager.contains(product)) {
+            entityManager.refresh(product, LockModeType.PESSIMISTIC_READ);
+            return product;
+        }
+        return marketProductRepository.findById(product.getId()).orElse(product);
     }
 
     public StoredImage loadOrderImage(Long userId, Long orderId) {

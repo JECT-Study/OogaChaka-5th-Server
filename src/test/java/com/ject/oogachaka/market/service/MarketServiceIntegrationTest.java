@@ -200,6 +200,24 @@ class MarketServiceIntegrationTest extends MySqlIntegrationTest {
         assertThat(files("market-items/" + itemId)).hasSize(1).doesNotContainAnyElementsOf(originalFiles);
     }
 
+    // 같은 트랜잭션에서 이미 읽은 상품은 다른 트랜잭션이 사진을 바꿔도 컨텍스트에 이전 경로가 남는다.
+    // 파일이 없으면 잠금 조회로 다시 채워 새 사진을 보여준다.
+    @Test
+    void 같은_트랜잭션에서_사진이_교체되면_새_사진을_보여준다() {
+        FamilyFixture family = saveFamily(0, 0);
+        MarketItemResponse created = marketService.create(family.firstParentId(), json("떡볶이"), JPEG, "image/jpeg");
+        Long itemId = created.itemId();
+
+        StoredImage image = newTransaction().execute(status -> {
+            assertThat(marketService.get(family.childId(), itemId).imageUrl()).isEqualTo(created.imageUrl());
+            runInOtherTransaction(() -> marketService.update(family.firstParentId(), itemId, null, PNG, "image/png"));
+            return marketService.loadItemImage(family.childId(), itemId);
+        });
+
+        assertThat(image.content()).containsExactly(PNG);
+        assertThat(image.contentType()).isEqualTo("image/png");
+    }
+
     // 등록이 롤백되면 상품 행과 함께 이번 요청이 저장한 사진 파일도 남지 않는다.
     @Test
     void 등록이_롤백되면_저장한_사진을_지운다() {
