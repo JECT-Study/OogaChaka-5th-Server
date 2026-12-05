@@ -46,6 +46,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TimeZone;
 import java.util.function.Supplier;
+import java.util.random.RandomGenerator;
 import org.hibernate.LockMode;
 import org.hibernate.engine.spi.EntityEntry;
 import org.hibernate.engine.spi.PersistenceContext;
@@ -55,6 +56,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -98,11 +100,28 @@ class CharacterServiceTest {
 
     private CharacterService characterService;
 
+    /** 다음 nextInt(origin, bound)가 돌려줄 값. null이면 상한(bound - 1)을 고른다. */
+    private Integer nextRoll;
+
+    /** 미션 경험치 추첨을 테스트가 고정한다. 범위 밖 값을 돌려주지 않도록 origin~bound-1로 자른다. */
+    private final RandomGenerator fixedRandom = new RandomGenerator() {
+        @Override
+        public long nextLong() {
+            throw new UnsupportedOperationException();
+        }
+
+        @Override
+        public int nextInt(int origin, int bound) {
+            int value = nextRoll == null ? bound - 1 : nextRoll;
+            return Math.max(origin, Math.min(bound - 1, value));
+        }
+    };
+
     @BeforeEach
     void setUp() {
         characterService = new CharacterService(characterRepository, characterInventoryRepository, characterEquipmentRepository,
             characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties(),
-            entityManager);
+            fixedRandom, entityManager);
     }
 
     // 자녀의 첫 캐릭터는 알과 경험치 0으로 만든다.
@@ -164,16 +183,17 @@ class CharacterServiceTest {
         TimeZone original = TimeZone.getDefault();
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"));
         try {
-            Character character = character(80, GrowthStage.EGG);
+            Character character = character(50, GrowthStage.EGG);
             when(userService.lockUser(3L)).thenReturn(User.create("차카"));
             givenManagedCharacter(null);
             when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(character));
+            nextRoll = 10;
 
             ExpIncreaseResult result = characterService.grantMissionExp(3L);
 
             assertThat(result.previousStage()).isEqualTo(GrowthStage.EGG);
             assertThat(result.growthStage()).isEqualTo(GrowthStage.BABY);
-            assertThat(result.exp()).isEqualTo(130);
+            assertThat(result.exp()).isEqualTo(60);
             assertThat(result.evolved()).isTrue();
             assertThat(result.hatchedAt()).isCloseTo(LocalDateTime.now(ZoneOffset.UTC), within(5, ChronoUnit.SECONDS));
             assertThat(character.getHatchedAt()).isEqualTo(result.hatchedAt());
@@ -186,18 +206,95 @@ class CharacterServiceTest {
         }
     }
 
-    // 한 번에 여러 단계를 넘어도 최종 단계와 부화 시각만 맞춘다. 성체는 더 올라도 진화하지 않는다.
+    // 미션 경험치는 설정 범위 8~12 안에서만 지급되고, 난수가 양끝을 고르면 8과 12가 그대로 더해진다.
+    @Test
+    void 미션_경험치는_8에서_12_사이로_지급한다() {
+        Character egg = character(0, GrowthStage.EGG);
+        givenManagedCharacter(null);
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));
+
+        nextRoll = Integer.MIN_VALUE;
+        assertThat(characterService.grantMissionExp(3L).exp()).isEqualTo(8);
+        nextRoll = Integer.MAX_VALUE;
+        assertThat(characterService.grantMissionExp(3L).exp()).isEqualTo(20);
+        nextRoll = 10;
+        assertThat(characterService.grantMissionExp(3L).exp()).isEqualTo(30);
+    }
+
+    // 실제 난수로 여러 번 지급해도 한 번에 더해지는 양은 8~12다.
+    @Test
+    void 실제_난수로도_미션_경험치는_범위를_벗어나지_않는다() {
+        characterService = new CharacterService(characterRepository, characterInventoryRepository, characterEquipmentRepository,
+            characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties(),
+            RandomGenerator.getDefault(), entityManager);
+        Character egg = character(0, GrowthStage.EGG);
+        givenManagedCharacter(null);
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));
+
+        int before = 0;
+        for (int i = 0; i < 200; i++) {
+            int after = characterService.grantMissionExp(3L).exp();
+            assertThat(after - before).isBetween(8, 12);
+            before = after;
+        }
+    }
+
+    // 임계값 바로 아래는 단계를 유지하고, 임계값에 닿는 순간 다음 단계가 된다(59→60, 259→260, 599→600).
+    @ParameterizedTest
+    @CsvSource({
+        "58, EGG, 1, EGG",
+        "59, EGG, 1, BABY",
+        "258, BABY, 1, BABY",
+        "259, BABY, 1, JUVENILE",
+        "598, JUVENILE, 1, JUVENILE",
+        "599, JUVENILE, 1, ADULT"
+    })
+    void 임계값에_닿으면_다음_단계가_된다(int exp, GrowthStage stage, int amount, GrowthStage expected) {
+        Character character = character(exp, stage);
+        givenManagedCharacter(null);
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(character));
+
+        ExpIncreaseResult result = characterService.increaseExp(3L, amount);
+
+        assertThat(result.exp()).isEqualTo(exp + amount);
+        assertThat(result.growthStage()).isEqualTo(expected);
+        assertThat(result.evolved()).isEqualTo(stage != expected);
+        assertThat(character.getGrowthStage()).isEqualTo(expected);
+    }
+
+    // 한 번에 여러 임계값을 넘어도 도착한 누적 경험치의 단계가 된다(0+260 → JUVENILE, 50+550 → ADULT).
+    @ParameterizedTest
+    @CsvSource({
+        "0, 260, JUVENILE",
+        "50, 550, ADULT",
+        "0, 600, ADULT"
+    })
+    void 한_번에_여러_단계를_넘으면_도착한_단계가_된다(int exp, int amount, GrowthStage expected) {
+        Character egg = character(exp, GrowthStage.EGG);
+        givenManagedCharacter(null);
+        when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));
+
+        ExpIncreaseResult result = characterService.increaseExp(3L, amount);
+
+        assertThat(result.previousStage()).isEqualTo(GrowthStage.EGG);
+        assertThat(result.growthStage()).isEqualTo(expected);
+        assertThat(result.evolved()).isTrue();
+        assertThat(result.hatchedAt()).isNotNull();
+    }
+
+    // 한 번에 여러 단계를 넘어도 최종 단계와 부화 시각만 맞춘다. 성체는 600을 넘어(900) 더 올라도 진화하지 않는다.
     @Test
     void 여러_단계를_넘기거나_성체면_단계를_유지한다() {
         Character egg = character(0, GrowthStage.EGG);
         givenManagedCharacter(null);
         when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));
-        ExpIncreaseResult jumped = characterService.increaseExp(3L, 450);
+        ExpIncreaseResult jumped = characterService.increaseExp(3L, 600);
         assertThat(jumped.growthStage()).isEqualTo(GrowthStage.ADULT);
         assertThat(jumped.evolved()).isTrue();
         assertThat(jumped.hatchedAt()).isNotNull();
 
-        ExpIncreaseResult stayed = characterService.increaseExp(3L, 10);
+        ExpIncreaseResult stayed = characterService.increaseExp(3L, 300);
+        assertThat(stayed.exp()).isEqualTo(900);
         assertThat(stayed.growthStage()).isEqualTo(GrowthStage.ADULT);
         assertThat(stayed.evolved()).isFalse();
         assertThat(stayed.hatchedAt()).isEqualTo(jumped.hatchedAt());
