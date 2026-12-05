@@ -138,9 +138,10 @@ container_owner() {
     docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$1"
 }
 
+# 볼륨이 MARKET_IMAGE_DIR에 연결되어 있을 때만 참이다. 다른 경로에 연결되어 있으면 앱이 볼륨의 사진을 읽지 않으므로 복사·옮기기를 건너뛰지 않는다.
 has_market_image_volume() {
     [ -n "$(docker inspect --format \
-        "{{range .Mounts}}{{if eq .Name \"$MARKET_IMAGE_VOLUME\"}}mounted{{end}}{{end}}" "$1")" ]
+        "{{range .Mounts}}{{if and (eq .Type \"volume\") (eq .Name \"$MARKET_IMAGE_VOLUME\") (eq .Destination \"$MARKET_IMAGE_DIR\")}}mounted{{end}}{{end}}" "$1")" ]
 }
 
 # 볼륨 이전 컨테이너가 쓰던 사진 폴더. MARKET_IMAGE_DIR(없으면 ./data/market-images)이고 상대 경로는 작업 폴더 기준이다.
