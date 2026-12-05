@@ -16,8 +16,8 @@ import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.time.LocalDateTime;
-import java.util.List;
 import java.util.Locale;
+import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -37,14 +37,6 @@ public class FamilyService {
     private final UserService userService;
     private final FamilyRepository familyRepository;
     private final InviteCodeStore inviteCodeStore;
-
-    // 사용자와 같은 가족의 부모 ID를 구성원의 직접 사용자 링크에서 찾는다. 미소속이면 빈 목록이다.
-    public List<Long> listParentUserIds(Long userId) {
-        return familyMemberRepository.findByUserId(userId)
-            .map(member -> familyMemberRepository.findAllByFamilyIdAndFamilyRole(member.getFamilyId(), FamilyRole.PARENT))
-            .map(parents -> parents.stream().map(FamilyMember::getUserId).toList())
-            .orElse(List.of());
-    }
 
     @Transactional
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request) {
@@ -94,6 +86,21 @@ public class FamilyService {
             .toList());
     }
 
+    public FamilyMember getFamilyMemberByUserId(Long userId) {
+        FamilyMember member = familyMemberRepository.findByUserId(userId).orElse(null);
+        if (member != null) {
+            return member;
+        }
+        // 미가입과 존재하지 않는 사용자의 기존 오류 응답을 구분한다.
+        userService.getUser(userId);
+        throw new BusinessException(ErrorCode.FAMILY_NOT_FOUND);
+    }
+
+    public List<Long> listUserIds(Long familyId, FamilyRole role) {
+        List<FamilyMember> members = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, role);
+        return members.stream().map(FamilyMember::getUserId).toList();
+    }
+
     @Transactional
     public ChildJoinResult joinAsChild(String inviteCode) {
         Long familyId = inviteCodeStore.consume(normalizeInviteCode(inviteCode))
@@ -122,15 +129,5 @@ public class FamilyService {
     // 초대코드는 영문 대문자와 숫자로만 발급한다.
     private String normalizeInviteCode(String inviteCode) {
         return inviteCode.strip().toUpperCase(Locale.ROOT);
-    }
-
-    public FamilyMember getFamilyMemberByUserId(Long userId) {
-        FamilyMember member = familyMemberRepository.findByUserId(userId).orElse(null);
-        if (member != null) {
-            return member;
-        }
-        // 미가입과 존재하지 않는 사용자의 기존 오류 응답을 구분한다.
-        userService.getUser(userId);
-        throw new BusinessException(ErrorCode.FAMILY_NOT_FOUND);
     }
 }

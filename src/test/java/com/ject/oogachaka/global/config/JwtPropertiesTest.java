@@ -37,7 +37,7 @@ class JwtPropertiesTest {
         runner.run(context -> assertThat(context).hasFailed());
     }
 
-    @Configuration(proxyBeanMethods = false)
+    @Configuration
     @EnableConfigurationProperties(JwtProperties.class)
     static class PropertiesConfig {
     }

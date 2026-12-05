@@ -6,10 +6,12 @@ import com.ject.oogachaka.auth.dto.SocialLoginResponse;
 import com.ject.oogachaka.auth.enums.AuthProvider;
 import com.ject.oogachaka.auth.repository.OAuthStateStore;
 import com.ject.oogachaka.global.config.OAuthProperties;
+import com.ject.oogachaka.global.config.FrontendWeb;
 import com.ject.oogachaka.global.crypto.HmacPurpose;
 import com.ject.oogachaka.global.crypto.HmacService;
 import com.ject.oogachaka.global.infrastructure.client.social.SocialLoginClient;
 import com.ject.oogachaka.global.infrastructure.client.social.SocialUserInfo;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -37,12 +39,13 @@ public class SocialLoginService {
     private final SecureRandom random = new SecureRandom();
 
     // 선택한 제공자의 로그인 시작 URL을 구성한다.
-    public AuthorizationResponse authorize(AuthProvider provider) {
+    public AuthorizationResponse authorize(AuthProvider provider, String origin) {
         OAuthProperties.Provider settings = properties.getProvider(provider);
+        URI redirectUri = selectRedirectUri(provider, origin, settings);
         boolean pkce = SocialLoginClient.supportsPkce(provider);
         String state = randomValue();
         String verifier = pkce ? randomValue() : "";
-        stateStore.save(state, provider, verifier);
+        stateStore.save(state, provider, verifier, redirectUri);
 
         UriComponentsBuilder uri = UriComponentsBuilder.fromUri(settings.getAuthorizationUri())
                 .queryParam("response_type", "code")
@@ -62,17 +65,28 @@ public class SocialLoginService {
         String scope = String.join(provider == AuthProvider.KAKAO ? "," : " ", settings.getScopes());
         String url = uri.encode().buildAndExpand(Map.of(
                 "clientId", settings.getClientId(),
-                "redirectUri", settings.getRedirectUri().toString(),
+                "redirectUri", redirectUri.toString(),
                 "scope", scope)).toUriString();
         return new AuthorizationResponse(url, state);
     }
 
     public SocialLoginResponse login(SocialLoginRequest request) {
-        String verifier = stateStore.consume(request.state(), request.provider());
-        SocialUserInfo info = client.getUserInfo(request.provider(), request.code(), request.state(), verifier);
+        OAuthStateStore.LoginState state = stateStore.consume(request.state(), request.provider());
+        SocialUserInfo info = client.getUserInfo(request.provider(), request.code(), request.state(), state.verifier(), state.redirectUri());
         String hash = hmacService.hash(info.getProviderUserId(), HmacPurpose.SOCIAL_ID);
         SocialAccountResult result = accounts.findOrCreate(request.provider(), hash, info.getNickname(), info.getEmail());
         return new SocialLoginResponse(result.userId(), result.isNewUser(), tokens.issue(result.userId()));
+    }
+
+    private URI selectRedirectUri(AuthProvider provider, String origin, OAuthProperties.Provider settings) {
+        if (FrontendWeb.ORIGIN.equals(origin)) {
+            return switch (provider) {
+                case GOOGLE -> FrontendWeb.GOOGLE_CALLBACK;
+                case KAKAO -> FrontendWeb.KAKAO_CALLBACK;
+                case NAVER -> settings.getRedirectUri();
+            };
+        }
+        return settings.getRedirectUri();
     }
 
     // state와 PKCE verifier에 사용하는 URL 안전 난수 생성 규칙을 한 곳에 둔다.

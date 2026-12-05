@@ -7,6 +7,7 @@ import com.ject.oogachaka.auth.token.JwtTokenProvider;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -17,7 +18,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
-@Configuration(proxyBeanMethods = false)
+@Configuration
 public class SecurityConfig {
 
     @Bean
@@ -44,8 +45,17 @@ public class SecurityConfig {
         configuration.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "Accept"));
         configuration.setMaxAge(3600L);
+        CorsConfiguration web = new CorsConfiguration(configuration);
+        web.setAllowedOrigins(List.of(FrontendWeb.ORIGIN));
+        web.setAllowCredentials(true);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", configuration);
-        return source;
+        return request -> {
+            CorsConfiguration configured = source.getCorsConfiguration(request);
+            if (configured != null && FrontendWeb.ORIGIN.equals(request.getHeader(HttpHeaders.ORIGIN))) {
+                return web;
+            }
+            return configured;
+        };
     }
 }
