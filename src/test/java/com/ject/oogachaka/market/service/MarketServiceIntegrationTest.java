@@ -52,6 +52,9 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -211,6 +214,37 @@ class MarketServiceIntegrationTest extends MySqlIntegrationTest {
         StoredImage image = newTransaction().execute(status -> {
             assertThat(marketService.get(family.childId(), itemId).imageUrl()).isEqualTo(created.imageUrl());
             runInOtherTransaction(() -> marketService.update(family.firstParentId(), itemId, null, PNG, "image/png"));
+            return marketService.loadItemImage(family.childId(), itemId);
+        });
+
+        assertThat(image.content()).containsExactly(PNG);
+        assertThat(image.contentType()).isEqualTo("image/png");
+    }
+
+    // 사진 API는 클래스 기본값인 읽기 전용 트랜잭션(REQUIRED, 기본 격리 수준)에서 돈다.
+    // 읽기 전용 트랜잭션에서도 이전 파일이 지워진 뒤 잠금 조회로 다시 채워 새 사진을 보여주는지 확인한다.
+    @Test
+    void 읽기_전용_트랜잭션에서_사진이_교체되면_새_사진을_보여준다() {
+        FamilyFixture family = saveFamily(0, 0);
+        MarketItemResponse created = marketService.create(family.firstParentId(), json("떡볶이"), JPEG, "image/jpeg");
+        Long itemId = created.itemId();
+        List<String> originalFiles = files("market-items/" + itemId);
+        TransactionTemplate readOnly = newTransaction();
+        readOnly.setReadOnly(true);
+        readOnly.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        StoredImage image = readOnly.execute(status -> {
+            assertThat(TransactionSynchronizationManager.isCurrentTransactionReadOnly()).isTrue();
+            // 스프링 표시만이 아니라 MySQL 세션도 READ ONLY 트랜잭션이어야 잠금 조회 허용 여부까지 검증된다.
+            assertThat(((Number) entityManager.createNativeQuery("SELECT @@transaction_read_only")
+                .getSingleResult()).intValue()).isEqualTo(1);
+            assertThat(marketService.get(family.childId(), itemId).imageUrl()).isEqualTo(created.imageUrl());
+            MarketItemResponse updated = runInOtherTransaction(
+                () -> marketService.update(family.firstParentId(), itemId, null, PNG, "image/png"));
+            // 커밋 뒤 이전 파일은 지워졌지만 이 트랜잭션의 영속성 컨텍스트는 아직 이전 경로를 들고 있다.
+            assertThat(files("market-items/" + itemId)).hasSize(1).doesNotContainAnyElementsOf(originalFiles);
+            assertThat(updated.imageUrl()).isNotEqualTo(created.imageUrl());
+            assertThat(marketService.get(family.childId(), itemId).imageUrl()).isEqualTo(created.imageUrl());
             return marketService.loadItemImage(family.childId(), itemId);
         });
 
