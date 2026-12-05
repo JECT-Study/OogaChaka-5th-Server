@@ -138,24 +138,34 @@ container_owner() {
     docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$1"
 }
 
+has_market_image_volume() {
+    [ -n "$(docker inspect --format \
+        "{{range .Mounts}}{{if eq .Name \"$MARKET_IMAGE_VOLUME\"}}mounted{{end}}{{end}}" "$1")" ]
+}
+
+# 볼륨 이전 컨테이너가 쓰던 사진 폴더. MARKET_IMAGE_DIR(없으면 ./data/market-images)이고 상대 경로는 작업 폴더 기준이다.
+market_image_dir_of() {
+    local container="$1" dir workdir
+    dir="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" |
+        sed -n 's/^MARKET_IMAGE_DIR=//p' | tail -n 1)" || return 1
+    dir="${dir:-./data/market-images}"
+    if [[ "$dir" != /* ]]; then
+        workdir="$(docker inspect --format '{{.Config.WorkingDir}}' "$container")" || return 1
+        dir="${workdir%/}/${dir#./}"
+    fi
+    printf '%s\n' "$dir"
+}
+
 # Copy market images out of a container that predates the volume. Re-running only merges version-keyed files.
 copy_market_images() {
-    local container="$1" source workdir
+    local container="$1" source
     local archive="$STAGE/market-images.tar" errors="$STAGE/market-images.err"
 
-    if [ -n "$(docker inspect --format \
-        "{{range .Mounts}}{{if eq .Name \"$MARKET_IMAGE_VOLUME\"}}mounted{{end}}{{end}}" "$container")" ]; then
+    if has_market_image_volume "$container"; then
         return 0
     fi
 
-    # 기존 컨테이너가 쓰던 폴더를 찾는다. 상대 경로는 컨테이너 작업 폴더 기준이다.
-    source="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" |
-        sed -n 's/^MARKET_IMAGE_DIR=//p' | tail -n 1)"
-    source="${source:-./data/market-images}"
-    if [[ "$source" != /* ]]; then
-        workdir="$(docker inspect --format '{{.Config.WorkingDir}}' "$container")"
-        source="${workdir%/}/${source#./}"
-    fi
+    source="$(market_image_dir_of "$container")"
 
     # 복사 중 새 파일이 생기지 않도록 먼저 멈춘다. 실패하면 롤백이 기존 컨테이너를 다시 띄운다.
     docker stop "$container" >/dev/null
@@ -172,6 +182,25 @@ copy_market_images() {
         -v "$MARKET_IMAGE_VOLUME:$MARKET_IMAGE_DIR" "$IMAGE" -c \
         'tar -x -C "$1" --strip-components=1 && chown -R 10001:10001 "$1"' sh "$MARKET_IMAGE_DIR" < "$archive"
     echo "[deploy] 기존 상품 사진을 볼륨으로 복사했습니다: $source"
+}
+
+# 볼륨의 최신 사진을 멈춰 있는 보관 원본의 사진 폴더에 합친다. 볼륨 없이 원본을 되살릴 때만 쓴다.
+# 복사 뒤 새 앱이 볼륨에 쓴 구매 스냅샷·교체 사진도 원본에서 읽히게 한다. 파일 키에 버전이 있어 덮어써도 내용이 같다.
+sync_market_images_to_legacy() {
+    local target archive="$STAGE/market-images-rollback.tar"
+
+    if has_market_image_volume "$LEGACY_CONTAINER"; then
+        return 0
+    fi
+    target="$(market_image_dir_of "$LEGACY_CONTAINER")" || return 1
+
+    # 사진 폴더 아래 항목만 원본 경로 이름으로 묶는다. 상위 폴더 항목을 넣지 않아 원본의 기존 폴더 권한을 바꾸지 않는다.
+    docker run --rm --network none --user 0:0 --entrypoint sh \
+        -v "$MARKET_IMAGE_VOLUME:$MARKET_IMAGE_DIR:ro" "$IMAGE" -c \
+        'cd "$1" && find . | tar -c -f - --no-recursion -T - --transform "s|^\.|${2#/}|"' \
+        sh "$MARKET_IMAGE_DIR" "$target" > "$archive" || return 1
+    docker cp -a - "$LEGACY_CONTAINER:/" < "$archive" || return 1
+    echo "[deploy] 볼륨의 상품 사진을 보관한 기존 컨테이너에 옮겼습니다: $target" >&2
 }
 
 # Make a restored Compose config without the volume still read market images from it.
@@ -221,7 +250,7 @@ print(json.dumps(config))
 
 # Restore the original container even when the previous deployment has no Compose files.
 restore_legacy_container() {
-    local current owner
+    local current owner result=0
     current="$(find_app_container)" || return 1
 
     if [ "$current" != "$LEGACY_CONTAINER" ]; then
@@ -232,22 +261,31 @@ restore_legacy_container() {
         fi
 
         # 사진이 볼륨에 있으면 볼륨을 연결한 복제본으로 복구하고, 실패하면 보관한 원본으로 되돌린다.
-        if [ "$MARKET_IMAGES_IN_VOLUME" = 1 ] && create_legacy_copy_with_volume; then
-            if [ "$LEGACY_RUNNING" != true ] ||
-               { docker start "$APP_CONTAINER" && wait_for_app rollback; }; then
-                docker rm "$LEGACY_CONTAINER" ||
-                    echo "[deploy] 보관한 기존 컨테이너를 정리하지 못했습니다: $LEGACY_CONTAINER" >&2
-                return 0
+        if [ "$MARKET_IMAGES_IN_VOLUME" = 1 ]; then
+            if create_legacy_copy_with_volume; then
+                if [ "$LEGACY_RUNNING" != true ] ||
+                   { docker start "$APP_CONTAINER" && wait_for_app rollback; }; then
+                    docker rm "$LEGACY_CONTAINER" ||
+                        echo "[deploy] 보관한 기존 컨테이너를 정리하지 못했습니다: $LEGACY_CONTAINER" >&2
+                    return 0
+                fi
+                docker rm -f "$APP_CONTAINER" || return 1
             fi
-            echo "[deploy] 볼륨을 연결한 복구가 실패해 보관한 기존 컨테이너로 복구합니다." >&2
-            docker rm -f "$APP_CONTAINER" || return 1
+            # 원본은 볼륨이 없어 복사 뒤 볼륨에 생긴 사진을 못 읽는다. 먼저 옮기고, 성공해도 복구 실패로 알려 백업을 남긴다.
+            echo "[deploy] 볼륨을 연결한 복구가 실패해 볼륨의 사진을 옮긴 뒤 보관한 기존 컨테이너로 복구합니다." >&2
+            result=1
+            if ! sync_market_images_to_legacy; then
+                echo "[deploy] 볼륨의 상품 사진을 기존 컨테이너로 옮기지 못했습니다. 복사 뒤 생긴 사진은 볼륨 $MARKET_IMAGE_VOLUME 에만 있습니다." >&2
+            fi
         fi
         docker rename "$LEGACY_CONTAINER" "$APP_CONTAINER" || return 1
     fi
 
+    # 이름을 바꾼 뒤이므로 앱 이름으로 시작한다.
     if [ "$LEGACY_RUNNING" = true ]; then
-        docker start "$LEGACY_CONTAINER" && wait_for_app rollback
+        docker start "$APP_CONTAINER" && wait_for_app rollback || return 1
     fi
+    return "$result"
 }
 
 rollback() {

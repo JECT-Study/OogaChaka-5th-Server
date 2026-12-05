@@ -32,6 +32,7 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -230,7 +231,8 @@ public class MarketService {
             .orElseThrow(() -> new BusinessException(ErrorCode.MARKET_ORDER_NOT_FOUND));
         requireSameFamily(parent, product.getFamilyId());
         if (order.getStatus() != OrderStatus.FULFILLED) {
-            order.fulfill(userId, LocalDateTime.now(ZoneOffset.UTC));
+            // DB 컬럼이 DATETIME(6)이라 마이크로초까지만 남는다. 첫 응답이 이후 조회와 같도록 미리 자른다.
+            order.fulfill(userId, LocalDateTime.now(ZoneOffset.UTC).truncatedTo(ChronoUnit.MICROS));
         }
         return MarketFulfillResponse.from(order);
     }
@@ -285,29 +287,30 @@ public class MarketService {
         MarketProduct product = marketProductRepository.findByIdForUpdate(itemId)
             .orElseThrow(() -> new BusinessException(ErrorCode.MARKET_ITEM_NOT_FOUND));
         requireSameFamily(child, product.getFamilyId());
+        boolean purchased = !orderHistRepository
+            .findByUserIdAndMarketProductIdForUpdate(child.getUserId(), product.getId()).isEmpty();
         if (!product.isActive()) {
-            throw new BusinessException(ErrorCode.ITEM_NOT_FOR_SALE);
+            // 이미 산 뒤 판매 중지된 상품은 새 키로 다시 사도 판매 중지가 아니라 중복 구매로 알린다.
+            throw new BusinessException(purchased ? ErrorCode.MARKET_ITEM_ALREADY_PURCHASED : ErrorCode.ITEM_NOT_FOR_SALE);
         }
         if (product.getPrice() != expectedPrice) {
             throw new BusinessException(ErrorCode.PRICE_CHANGED);
         }
-        if (!orderHistRepository.findByUserIdAndMarketProductIdForUpdate(child.getUserId(), product.getId()).isEmpty()) {
+        if (purchased) {
             throw new BusinessException(ErrorCode.MARKET_ITEM_ALREADY_PURCHASED);
         }
         // 경로가 없거나 파일이 없으면 차감·주문 전에 거절한다. 비버전 경로(이관 전 데이터)도 구매하지 않는다.
-        String sourceKey = itemKey(product);
-        if (sourceKey == null || loadStored(sourceKey) == null) {
+        // 읽은 사진은 스냅샷에 그대로 쓴다. 상품 행을 잠근 뒤 읽었으므로 커밋된 최신 사진이다.
+        StoredImage source = loadStored(itemKey(product));
+        if (source == null) {
             throw new BusinessException(ErrorCode.ITEM_NOT_FOR_SALE);
         }
         OrderHist order = orderHistRepository.save(OrderHist.createMarketOrder(
             child.getUserId(), product.getId(), product.getName(), product.getPrice(), product.getPurchaseMessage()));
         PointLedgerEntry ledger = pointService.spend(child.getUserId(), product.getPrice(), PointReason.MARKET_PURCHASE,
             PointReferenceType.MARKET, order.getId());
-        // 상품 행을 잠근 뒤 확인한 경로라 커밋된 최신 사진을 복사한다.
         String version = newImageVersion();
-        String snapshotKey = orderKey(order.getId(), version);
-        deleteImageOnRollback(snapshotKey);
-        imageStorage.copy(sourceKey, snapshotKey);
+        storeNewImage(orderKey(order.getId(), version), source.content(), source.contentType());
         order.assignImageUrl(orderPath(order.getId(), version));
         return MarketPurchaseResponse.of(order, ledger.balance());
     }

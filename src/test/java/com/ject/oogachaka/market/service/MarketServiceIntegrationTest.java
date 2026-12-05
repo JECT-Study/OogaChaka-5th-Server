@@ -343,12 +343,44 @@ class MarketServiceIntegrationTest extends MySqlIntegrationTest {
             () -> marketService.purchase(family.childId(), itemId, 500L, key));
 
         assertThat(outcomes).allSatisfy(outcome -> assertThat(outcome.error()).isNull());
-        assertThat(outcomes).extracting(outcome -> ((MarketPurchaseResponse) outcome.result()).orderId())
-            .containsOnly(((MarketPurchaseResponse) outcomes.get(0).result()).orderId());
+        // 뒤의 요청은 저장된 응답을 받으므로 주문 번호뿐 아니라 응답 전체가 같아야 한다.
+        assertThat(outcomes).extracting(outcome -> (MarketPurchaseResponse) outcome.result())
+            .containsOnly((MarketPurchaseResponse) outcomes.get(0).result());
         assertThat(committedPoint(family.childId())).isEqualTo(500);
         StoredImage snapshot = marketService.loadOrderImage(family.childId(),
             ((MarketPurchaseResponse) outcomes.get(0).result()).orderId());
         assertThat(snapshot.content()).containsExactly(JPEG);
+    }
+
+    // 산 뒤 판매 중지된 상품을 새 키로 다시 사면 중복 구매(409)이고 포인트는 그대로다.
+    @Test
+    void 이미_산_상품이_판매_중지되면_새_키의_재구매는_중복_구매이다() {
+        FamilyFixture family = saveFamily(0, 0);
+        Long itemId = marketService.create(family.firstParentId(), json("떡볶이"), JPEG, "image/jpeg").itemId();
+        marketService.purchase(family.childId(), itemId, 500L, "55555555-5555-5555-5555-555555555555");
+        marketService.deactivate(family.firstParentId(), itemId);
+
+        Throwable error = catchThrowable(() -> marketService.purchase(family.childId(), itemId, 500L,
+            "66666666-6666-6666-6666-666666666666"));
+
+        assertThat(error).isInstanceOf(BusinessException.class);
+        assertThat(((BusinessException) error).getErrorCode()).isEqualTo(ErrorCode.MARKET_ITEM_ALREADY_PURCHASED);
+        assertThat(committedPoint(family.childId())).isEqualTo(500);
+    }
+
+    // 지급 응답의 시각은 DATETIME(6)에서 다시 읽은 값과 같다.
+    @Test
+    void 지급_응답의_시각은_다시_조회한_값과_같다() {
+        FamilyFixture family = saveFamily(0, 0);
+        Long itemId = marketService.create(family.firstParentId(), json("떡볶이"), JPEG, "image/jpeg").itemId();
+        Long orderId = marketService.purchase(family.childId(), itemId, 500L,
+            "77777777-7777-7777-7777-777777777777").orderId();
+
+        var fulfilled = marketService.fulfill(family.firstParentId(), orderId);
+
+        var listed = marketService.listOrders(family.firstParentId(), null, null, "FULFILLED").items();
+        assertThat(listed).singleElement()
+            .satisfies(order -> assertThat(order.fulfilledAt()).isEqualTo(fulfilled.fulfilledAt()));
     }
 
     /*

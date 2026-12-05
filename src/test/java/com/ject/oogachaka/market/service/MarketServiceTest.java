@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -329,7 +330,7 @@ class MarketServiceTest {
             .isEqualTo(ErrorCode.FORBIDDEN);
     }
 
-    // 멱등 기록 조회 전에 사용자 행을 잠그고, 스냅샷은 커밋된 상품 사진 키에서 새 주문 키로 복사한다.
+    // 멱등 기록 조회 전에 사용자 행을 잠그고, 스냅샷은 구매 전에 읽은 상품 사진을 새 주문 키에 그대로 쓴다.
     @Test
     void 같은_상품은_한_번만_사고_가격이_다르면_차감하지_않는다() {
         when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
@@ -355,7 +356,10 @@ class MarketServiceTest {
         assertThat(purchased.remainingPoints()).isEqualTo(100);
         assertThat(purchased.status()).isEqualTo("PENDING");
         ArgumentCaptor<String> snapshotKey = ArgumentCaptor.forClass(String.class);
-        verify(imageStorage).copy(eq(OLD_ITEM_KEY), snapshotKey.capture());
+        verify(imageStorage).store(snapshotKey.capture(), eq(JPEG), eq("image/jpeg"));
+        // 구매 전 확인에서 읽은 사진을 다시 읽지 않는다.
+        verify(imageStorage, times(1)).load(OLD_ITEM_KEY);
+        verify(imageStorage, never()).copy(any(), any());
         assertThat(snapshotKey.getValue()).matches("market-orders/701/[0-9a-f-]{36}");
         assertThat(purchased.productImageUrl())
             .isEqualTo("/api/v1/images/market-orders/701?v=" + snapshotKey.getValue().substring("market-orders/701/".length()));
@@ -367,7 +371,8 @@ class MarketServiceTest {
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.MARKET_ITEM_ALREADY_PURCHASED);
 
-        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 100L, KEY))
+        // 첫 구매에 쓰지 않은 새 키로 보내 저장된 응답이 아닌 가격 검사를 거친다.
+        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 100L, "33333333-3333-3333-3333-333333333333"))
             .extracting(exception -> ((BusinessException) exception).getErrorCode())
             .isEqualTo(ErrorCode.PRICE_CHANGED);
         verify(pointService).spend(any(), anyLong(), any(), any(), any());
@@ -395,7 +400,7 @@ class MarketServiceTest {
             .isEqualTo(ErrorCode.ITEM_NOT_FOR_SALE);
         verify(orderHistRepository, never()).save(any());
         verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
-        verify(imageStorage, never()).copy(any(), any());
+        verify(imageStorage, never()).store(any(), any(), any());
     }
 
     @Test
@@ -413,12 +418,49 @@ class MarketServiceTest {
             .isEqualTo(ErrorCode.ITEM_NOT_FOR_SALE);
         verify(orderHistRepository, never()).save(any());
         verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
-        verify(imageStorage, never()).copy(any(), any());
+        verify(imageStorage, never()).store(any(), any(), any());
     }
 
+    // 이미 산 뒤 부모가 판매 중지한 상품을 새 키로 다시 사면 판매 중지가 아니라 중복 구매로 거절한다.
+    @Test
+    void 이미_산_상품이_판매_중지되면_새_키의_재구매는_중복_구매이다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product(false, 500)));
+        when(orderHistRepository.findByUserIdAndMarketProductIdForUpdate(3L, 301L))
+            .thenReturn(List.of(OrderHist.createMarketOrder(3L, 301L, "떡볶이", 500, null)));
+        when(idempotencyService.execute(eq(3L), eq(MarketService.PURCHASE_SCOPE), any(), any(), eq(MarketPurchaseResponse.class), any()))
+            .thenAnswer(invocation -> invocation.<Supplier<MarketPurchaseResponse>>getArgument(5).get());
+
+        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 500L, "22222222-2222-2222-2222-222222222222"))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.MARKET_ITEM_ALREADY_PURCHASED);
+        verify(orderHistRepository, never()).save(any());
+        verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+        verify(imageStorage, never()).load(any());
+    }
+
+    // 사지 않은 판매 중지 상품은 그대로 판매 중지로 거절한다.
+    @Test
+    void 사지_않은_판매_중지_상품은_구매하지_않는다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        when(userService.lockUser(3L)).thenReturn(User.create("차카"));
+        when(marketProductRepository.findByIdForUpdate(301L)).thenReturn(Optional.of(product(false, 500)));
+        when(orderHistRepository.findByUserIdAndMarketProductIdForUpdate(3L, 301L)).thenReturn(List.of());
+        when(idempotencyService.execute(eq(3L), eq(MarketService.PURCHASE_SCOPE), any(), any(), eq(MarketPurchaseResponse.class), any()))
+            .thenAnswer(invocation -> invocation.<Supplier<MarketPurchaseResponse>>getArgument(5).get());
+
+        assertThatThrownBy(() -> marketService.purchase(3L, 301L, 500L, KEY))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.ITEM_NOT_FOR_SALE);
+        verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+    }
+
+    // 같은 가족의 다른 부모가 다시 지급해도 처음 처리자와 시각을 유지한다. 시각은 DATETIME(6)에 맞춰 마이크로초까지 남긴다.
     @Test
     void 이미_지급한_주문은_처리자를_바꾸지_않는다() {
         when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        when(familyService.getFamilyMemberByUserId(2L)).thenReturn(FamilyMember.create(5L, 2L, FamilyRole.PARENT));
         OrderHist order = OrderHist.createMarketOrder(3L, 301L, "떡볶이", 500, "멋져");
         ReflectionTestUtils.setField(order, "id", 701L);
         when(orderHistRepository.findByIdForUpdate(701L)).thenReturn(Optional.of(order));
@@ -427,11 +469,15 @@ class MarketServiceTest {
         TimeZone.setDefault(TimeZone.getTimeZone("Asia/Seoul"));
         try {
             var first = marketService.fulfill(1L, 701L);
-            var second = marketService.fulfill(1L, 701L);
+            var second = marketService.fulfill(2L, 701L);
 
             assertThat(first.status()).isEqualTo("FULFILLED");
+            assertThat(first.fulfilledBy()).isEqualTo(1L);
+            assertThat(second.status()).isEqualTo("FULFILLED");
             assertThat(second.fulfilledAt()).isEqualTo(first.fulfilledAt());
             assertThat(second.fulfilledBy()).isEqualTo(1L);
+            assertThat(order.getFulfilledBy()).isEqualTo(1L);
+            assertThat(order.getFulfilledAt().getNano() % 1_000).isZero();
             assertThat(order.getStatus()).isEqualTo(OrderStatus.FULFILLED);
             assertThat(order.getFulfilledAt()).isCloseTo(LocalDateTime.now(ZoneOffset.UTC), within(5, ChronoUnit.SECONDS));
         } finally {
