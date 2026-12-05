@@ -81,11 +81,11 @@ class CharacterControllerTest {
     void 조회하면_성장_정보를_반환한다() throws Exception {
         when(characterService.getMine(3L)).thenReturn(new CharacterDetailResponse(
             101L, "차근이", "EGG", 0, null, OffsetDateTime.parse("2026-10-29T13:00:00Z"),
-            new GrowthResponse(0, 100L, 0, false), List.of()));
+            new GrowthResponse(0, 60L, 0, false), List.of()));
 
         mvc.perform(get("/api/v1/characters/me"))
             .andExpect(status().isOk())
-            .andExpect(jsonPath("$.data.growth.nextStageExp").value(100))
+            .andExpect(jsonPath("$.data.growth.nextStageExp").value(60))
             .andExpect(jsonPath("$.data.equipment").isEmpty());
     }
 

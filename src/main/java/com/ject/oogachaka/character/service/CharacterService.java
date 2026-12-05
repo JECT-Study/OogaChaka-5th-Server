@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
+import java.util.random.RandomGenerator;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.LockMode;
@@ -78,6 +79,7 @@ public class CharacterService {
     private final FamilyService familyService;
     private final IdempotencyService idempotencyService;
     private final CharacterExpProperties characterExpProperties;
+    private final RandomGenerator characterExpRandom;
     private final EntityManager entityManager;
 
     /**
@@ -234,14 +236,14 @@ public class CharacterService {
     }
 
     /**
-     * 보상받기에서 호출한다. 금액은 설정의 미션당 경험치다.
+     * 보상받기에서 호출한다. 금액은 설정 범위(기본 8~12, 양끝 포함)에서 균등하게 뽑은 정수다.
      * 단계가 바뀌면 evolved가 true이고, 알을 벗어나면 hatchedAt을 한 번 기록한다.
      * 같은 트랜잭션에서 먼저 읽은 깨끗한 캐릭터는 잠근 뒤 최신 커밋 값으로 다시 읽는다. 잠금 전 미반영 변경은 지우지 않는다.
      * 이 메서드가 트랜잭션을 연다. 바로 아래 메서드를 자기 호출하므로 격리 수준은 여기에 둔다.
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ExpIncreaseResult grantMissionExp(Long userId) {
-        return increaseExp(userId, characterExpProperties.getExpPerMission());
+        return increaseExp(userId, characterExpProperties.rollMissionExp(characterExpRandom));
     }
 
     /**
