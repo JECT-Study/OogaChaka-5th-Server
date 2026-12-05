@@ -23,13 +23,15 @@ APP_PROJECT="app"
 # docker-compose.yml의 상품 사진 볼륨 이름·위치와 같아야 한다.
 MARKET_IMAGE_VOLUME="oogachaka-market-images"
 MARKET_IMAGE_DIR="/app/data/market-images"
+# 롤백 때만 쓰는 Compose 추가 설정. Compose가 docker-compose.yml과 함께 자동으로 읽는다.
+MARKET_IMAGE_OVERRIDE="docker-compose.override.yml"
 
 if [ "$EUID" -ne 0 ]; then
     echo "[deploy] 관리자 권한으로 실행해야 합니다." >&2
     exit 1
 fi
 
-for command in aws docker curl flock; do
+for command in aws docker curl flock python3; do
     command -v "$command" >/dev/null
 done
 
@@ -51,6 +53,9 @@ ACTIVATED=0
 PRESERVE_BACKUP=0
 LEGACY_CONTAINER=""
 LEGACY_RUNNING=false
+# 기존 사진이 볼륨에 모두 있을 때만 롤백 컨테이너에 볼륨을 연결한다.
+# 복사 전에 실패하면 사진이 기존 컨테이너 안에만 있으므로 그 컨테이너를 그대로 되살린다.
+MARKET_IMAGES_IN_VOLUME=0
 
 cleanup() {
     if [ "$PRESERVE_BACKUP" = 1 ]; then
@@ -169,6 +174,51 @@ copy_market_images() {
     echo "[deploy] 기존 상품 사진을 볼륨으로 복사했습니다: $source"
 }
 
+# Make a restored Compose config without the volume still read market images from it.
+write_market_image_override() {
+    cat > "$DEST/$MARKET_IMAGE_OVERRIDE" <<EOF
+# deploy.sh 롤백이 만든 파일. 다음 배포가 지운다.
+services:
+  app:
+    environment:
+      MARKET_IMAGE_DIR: $MARKET_IMAGE_DIR
+    volumes:
+      - market-images:$MARKET_IMAGE_DIR
+volumes:
+  market-images:
+    name: $MARKET_IMAGE_VOLUME
+    external: true
+EOF
+}
+
+# Create a copy of the archived container under the app name, adding only the market image volume.
+create_legacy_copy_with_volume() {
+    local socket="${DOCKER_HOST:-unix:///var/run/docker.sock}"
+
+    # 실행 설정은 Docker API로 그대로 옮기고 사진 폴더와 MARKET_IMAGE_DIR만 바꾼다.
+    docker inspect --type container "$LEGACY_CONTAINER" |
+        python3 -c '
+import json, sys
+volume, target = sys.argv[1:]
+container = json.load(sys.stdin)[0]
+config, host = container["Config"], container["HostConfig"]
+config["Image"] = container["Image"]
+config["Env"] = [e for e in config.get("Env") or [] if not e.startswith("MARKET_IMAGE_DIR=")]
+config["Env"].append("MARKET_IMAGE_DIR=" + target)
+host["Binds"] = [b for b in host.get("Binds") or [] if (b.split(":") + [""])[1] != target]
+host["Mounts"] = [m for m in host.get("Mounts") or [] if m.get("Target") != target]
+host["Mounts"].append({"Type": "volume", "Source": volume, "Target": target})
+config["HostConfig"] = host
+keys = ("Aliases", "IPAMConfig", "Links", "DriverOpts")
+networks = container["NetworkSettings"]["Networks"] or {}
+config["NetworkingConfig"] = {"EndpointsConfig": {
+    name: {key: network.get(key) for key in keys} for name, network in networks.items()}}
+print(json.dumps(config))
+' "$MARKET_IMAGE_VOLUME" "$MARKET_IMAGE_DIR" |
+        curl -fsS --unix-socket "${socket#unix://}" -H 'Content-Type: application/json' \
+            --data-binary @- "http://localhost/containers/create?name=$APP_CONTAINER" >/dev/null
+}
+
 # Restore the original container even when the previous deployment has no Compose files.
 restore_legacy_container() {
     local current owner
@@ -179,6 +229,18 @@ restore_legacy_container() {
             owner="$(container_owner "$current")" || return 1
             [ "$owner" = "$APP_PROJECT/app" ] || return 1
             docker rm -f "$current" || return 1
+        fi
+
+        # 사진이 볼륨에 있으면 볼륨을 연결한 복제본으로 복구하고, 실패하면 보관한 원본으로 되돌린다.
+        if [ "$MARKET_IMAGES_IN_VOLUME" = 1 ] && create_legacy_copy_with_volume; then
+            if [ "$LEGACY_RUNNING" != true ] ||
+               { docker start "$APP_CONTAINER" && wait_for_app rollback; }; then
+                docker rm "$LEGACY_CONTAINER" ||
+                    echo "[deploy] 보관한 기존 컨테이너를 정리하지 못했습니다: $LEGACY_CONTAINER" >&2
+                return 0
+            fi
+            echo "[deploy] 볼륨을 연결한 복구가 실패해 보관한 기존 컨테이너로 복구합니다." >&2
+            docker rm -f "$APP_CONTAINER" || return 1
         fi
         docker rename "$LEGACY_CONTAINER" "$APP_CONTAINER" || return 1
     fi
@@ -199,7 +261,7 @@ rollback() {
 
         echo "[deploy] 실패: 이전 실행 설정으로 복구합니다." >&2
 
-        for file in docker-compose.yml .env .env.runtime; do
+        for file in docker-compose.yml "$MARKET_IMAGE_OVERRIDE" .env .env.runtime; do
             if [ -f "$BACKUP/$file" ]; then
                 if ! install -m 600 "$BACKUP/$file" "$DEST/$file"; then
                     restore_failed=1
@@ -216,7 +278,9 @@ rollback() {
         elif [ "$restore_failed" = 0 ] &&
            [ -f "$DEST/docker-compose.yml" ] &&
            [ -f "$DEST/.env" ]; then
-            { prepare_rollback_image &&
+            # 이전 설정에 볼륨이 없어도 이미 볼륨으로 옮긴 사진을 같은 위치에서 읽게 한다.
+            { { [ "$MARKET_IMAGES_IN_VOLUME" = 0 ] || write_market_image_override; } &&
+                prepare_rollback_image &&
                 docker compose -p app --project-directory "$DEST" \
                     up -d --no-deps --pull never app && wait_for_app rollback; } || restore_failed=1
         else
@@ -256,7 +320,7 @@ echo "[deploy] 이미지 다운로드"
 login_to_ecr "${IMAGE%%/*}" "$REGION"
 docker pull "$IMAGE"
 
-for file in docker-compose.yml .env .env.runtime; do
+for file in docker-compose.yml "$MARKET_IMAGE_OVERRIDE" .env .env.runtime; do
     if [ -f "$DEST/$file" ]; then
         cp "$DEST/$file" "$BACKUP/$file"
     fi
@@ -287,6 +351,8 @@ PRESERVE_BACKUP=1
 for file in docker-compose.yml .env .env.runtime; do
     install -m 600 "$STAGE/$file" "$DEST/$file"
 done
+# 새 설정에는 볼륨이 있으므로 이전 롤백이 남긴 추가 설정을 쓰지 않는다.
+rm -f "$DEST/$MARKET_IMAGE_OVERRIDE"
 
 if [ -n "$LEGACY_CONTAINER" ]; then
     legacy_name="${APP_CONTAINER}.previous-${STAGE##*.}"
@@ -302,6 +368,7 @@ docker volume create "$MARKET_IMAGE_VOLUME" >/dev/null
 if [ -n "$current_container" ]; then
     copy_market_images "$current_container"
 fi
+MARKET_IMAGES_IN_VOLUME=1
 
 echo "[deploy] 컨테이너 갱신"
 docker compose -p "$APP_PROJECT" --project-directory "$DEST" up -d --no-deps app

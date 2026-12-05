@@ -18,7 +18,7 @@ SSM 명령 전송 직전에 dev 최신 커밋인지 확인하고, 오래된 실�
 - App EC2: Name 태그가 `ooga_chaka_app`인 인스턴스 (인스턴스 ID를 지정하지 않는다)
 - 같은 태그의 실행 중 인스턴스 전체에 배포하며, 한 대도 없으면 배포를 실패로 처리한다.
 - EC2가 실행 중이며 SSM 상태가 Online이어야 한다.
-- EC2에 AWS CLI, Docker, Docker Compose, curl, flock(util-linux)이 설치되어 있어야 한다.
+- EC2에 AWS CLI, Docker, Docker Compose, curl, flock(util-linux), python3가 설치되어 있어야 한다.
 - GitHub Actions 배포 역할에 ECR 업로드, S3 업로드, SSM 명령·결과 조회 권한이 필요하다.
 - EC2 역할에 ECR 다운로드, 배포용 S3 읽기, Parameter Store 조회 권한이 필요하다.
 - SecureString 복호화에 사용하는 KMS 키의 접근 권한도 충족해야 한다.
@@ -75,6 +75,7 @@ DB와 Redis 주소는 EC2에서 접근 가능한 주소를 사용한다.
 | /opt/ooga/app/docker-compose.yml | 앱 실행 구성 |
 | /opt/ooga/app/.env | APP_IMAGE 주소와 APP_PROFILE |
 | /opt/ooga/app/.env.runtime | 앱 실행 설정·비밀값 |
+| /opt/ooga/app/docker-compose.override.yml | 롤백 때만 생성. 이전 설정에 상품 사진 볼륨 추가 |
 
 이미지는 Git 커밋 SHA로 태그하고, EC2에는 이미지 digest를 지정하여 배포한다.
 배포 파일 묶음에는 docker-compose.yml, deploy.sh, post-deploy.sh, cleanup-app-images.sh를 포함한다.
@@ -91,6 +92,13 @@ Compose가 `MARKET_IMAGE_DIR`을 이 경로로 지정하므로 .env.runtime의 �
 기존 폴더는 컨테이너의 `MARKET_IMAGE_DIR`(없으면 작업 폴더 기준 `./data/market-images`)이다. 폴더가 없으면 복사를 건너뛴다.
 복사가 실패하면 배포를 실패로 처리하고 기존 컨테이너를 복구한다. 롤백 뒤 다시 배포해 한 번 더 복사해도 파일 키에 버전이 있어 같은 키는 같은 내용이다.
 볼륨 백업과 S3 이전은 이 단계에 포함하지 않는다.
+
+복사를 마친 뒤 새 버전이 실패하면 복구한 이전 버전에도 볼륨을 `/app/data/market-images`에 연결하고 `MARKET_IMAGE_DIR`을 같은 경로로 지정한다.
+
+- 이전 Compose 설정: `/opt/ooga/app/docker-compose.override.yml`에 볼륨과 경로를 추가한다. Compose가 이 파일을 자동으로 함께 읽으므로 수동 `docker compose up`도 볼륨을 유지한다. 다음 배포가 이 파일을 지운다.
+- Compose 밖의 기존 컨테이너: 보관한 컨테이너의 설정을 그대로 복사하고 볼륨만 추가한 컨테이너를 만든다. 기동 확인이 끝나면 보관한 원본을 지우고, 실패하면 원본으로 되돌린다. 이 복사에 python3를 사용한다.
+
+복사 전에 실패하면 사진이 기존 컨테이너 안에만 있으므로 볼륨 없이 기존 컨테이너를 그대로 되살린다.
 
 ## 실행 프로필
 
