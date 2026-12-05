@@ -1,0 +1,34 @@
+package com.ject.oogachaka.user.controller;
+
+import com.ject.oogachaka.global.response.ApiResponse;
+import com.ject.oogachaka.user.dto.UserProfileResponse;
+import com.ject.oogachaka.user.dto.UserProfileUpdateRequest;
+import com.ject.oogachaka.user.service.UserProfileService;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/v1/users")
+@RequiredArgsConstructor
+public class UserController implements UserControllerDocs {
+
+    private final UserProfileService userProfileService;
+
+    @GetMapping("/me")
+    public ApiResponse<UserProfileResponse> getMyProfile(@AuthenticationPrincipal Long userId) {
+        return ApiResponse.success(userProfileService.getMyProfile(userId));
+    }
+
+    @PatchMapping("/me")
+    public ApiResponse<UserProfileResponse> updateMyProfile(
+        @AuthenticationPrincipal Long userId, @Valid @RequestBody UserProfileUpdateRequest request
+    ) {
+        return ApiResponse.success(userProfileService.updateMyProfile(userId, request));
+    }
+}

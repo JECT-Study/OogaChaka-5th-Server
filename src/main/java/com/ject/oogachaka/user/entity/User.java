@@ -47,4 +47,13 @@ public class User extends BaseTimeEntity {
                 .build();
     }
 
+    public void updateProfile(String nickname, String profileImageUrl) {
+        if (nickname != null) {
+            this.nickname = nickname;
+        }
+        if (profileImageUrl != null) {
+            this.profileImageUrl = profileImageUrl;
+        }
+    }
+
 }
