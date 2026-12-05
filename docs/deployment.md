@@ -18,7 +18,7 @@ SSM 명령 전송 직전에 dev 최신 커밋인지 확인하고, 오래된 실�
 - App EC2: Name 태그가 `ooga_chaka_app`인 인스턴스 (인스턴스 ID를 지정하지 않는다)
 - 같은 태그의 실행 중 인스턴스 전체에 배포하며, 한 대도 없으면 배포를 실패로 처리한다.
 - EC2가 실행 중이며 SSM 상태가 Online이어야 한다.
-- EC2에 AWS CLI, Docker, Docker Compose, curl, flock(util-linux)이 설치되어 있어야 한다.
+- EC2에 AWS CLI, Docker, Docker Compose, curl, flock(util-linux), python3가 설치되어 있어야 한다.
 - GitHub Actions 배포 역할에 ECR 업로드, S3 업로드, SSM 명령·결과 조회 권한이 필요하다.
 - EC2 역할에 ECR 다운로드, 배포용 S3 읽기, Parameter Store 조회 권한이 필요하다.
 - SecureString 복호화에 사용하는 KMS 키의 접근 권한도 충족해야 한다.
@@ -75,10 +75,39 @@ DB와 Redis 주소는 EC2에서 접근 가능한 주소를 사용한다.
 | /opt/ooga/app/docker-compose.yml | 앱 실행 구성 |
 | /opt/ooga/app/.env | APP_IMAGE 주소와 APP_PROFILE |
 | /opt/ooga/app/.env.runtime | 앱 실행 설정·비밀값 |
+| /opt/ooga/app/docker-compose.override.yml | 롤백 때만 생성. 이전 설정에 상품 사진 볼륨 추가 |
 
 이미지는 Git 커밋 SHA로 태그하고, EC2에는 이미지 digest를 지정하여 배포한다.
 배포 파일 묶음에는 docker-compose.yml, deploy.sh, post-deploy.sh, cleanup-app-images.sh를 포함한다.
 실행 비밀값은 S3 배포 묶음에 포함하지 않는다.
+
+## 상품 사진 보관
+
+상품 사진과 구매 스냅샷은 Docker 볼륨 `oogachaka-market-images`에 저장하고 컨테이너의 `/app/data/market-images`에 연결한다.
+Compose가 `MARKET_IMAGE_DIR`을 이 경로로 지정하므로 .env.runtime의 같은 값은 사용되지 않는다.
+볼륨은 deploy.sh가 만들며 Compose에서는 external로 사용한다. 컨테이너를 새로 만들거나 `docker compose down -v`를 실행해도 지워지지 않는다.
+새 볼륨은 이미지의 폴더 소유자(10001:10001)를 물려받는다.
+
+상품·주문 사진은 프런트가 백엔드 API(`/api/v1/images/...`)로 요청하고, 백엔드가 파일 바이트를 그대로 응답한다. S3 공개 URL은 쓰지 않는다.
+
+지금은 App EC2 한 대(호스트 하나)와 그 호스트의 Docker 볼륨 `oogachaka-market-images` 하나에 저장한다.
+볼륨은 호스트 로컬이라 앱 서버를 여러 대로 늘리면 서버마다 사진이 달라진다.
+
+나중에 저장소를 옮기더라도 경로는 프런트 → 백엔드 → 비공개 S3이다. 프런트는 S3에 직접 접근하지 않는다. 공개 S3 URL은 비용과 설계상 쓰지 않는다. 이 단계에서는 S3 연동과 AWS 리소스 변경을 하지 않는다.
+
+기존 컨테이너에 이 볼륨이 `/app/data/market-images`에 연결되어 있지 않으면(다른 경로에 연결된 경우 포함) deploy.sh가 교체 전에 기존 컨테이너를 멈추고 사진 폴더를 볼륨으로 복사한다.
+기존 폴더는 컨테이너의 `MARKET_IMAGE_DIR`(없으면 작업 폴더 기준 `./data/market-images`)이다. 폴더가 없으면 복사를 건너뛴다.
+복사가 실패하면 배포를 실패로 처리하고 기존 컨테이너를 복구한다. 롤백 뒤 다시 배포해 한 번 더 복사해도 파일 키에 버전이 있어 같은 키는 같은 내용이다.
+볼륨 백업과 S3 이전은 이 단계에 포함하지 않는다.
+
+복사를 마친 뒤 새 버전이 실패하면 복구한 이전 버전에도 볼륨을 `/app/data/market-images`에 연결하고 `MARKET_IMAGE_DIR`을 같은 경로로 지정한다.
+
+- 이전 Compose 설정: `/opt/ooga/app/docker-compose.override.yml`에 볼륨과 경로를 추가한다. Compose가 이 파일을 자동으로 함께 읽으므로 수동 `docker compose up`도 볼륨을 유지한다. 다음 배포가 이 파일을 지운다.
+- Compose 밖의 기존 컨테이너: 보관한 컨테이너의 설정을 그대로 복사하고 볼륨만 추가한 컨테이너를 만든다. 기동 확인이 끝나면 보관한 원본을 지우고, 실패하면 원본으로 되돌린다. 이 복사에 python3를 사용한다.
+  원본으로 되돌릴 때는 먼저 볼륨의 사진을 원본의 사진 폴더(복사 때와 같은 `MARKET_IMAGE_DIR` 기준)에 옮긴다. 복사 뒤 새 버전이 볼륨에 쓴 구매 스냅샷도 원본에서 읽게 하기 위해서다.
+  이 경우 원본이 떠도 볼륨 없이 동작하므로 복구 실패로 보고하고 백업(`/opt/ooga/app/.deploy.*/previous`)을 남긴다. 사진 옮기기가 실패하면 복사 뒤 생긴 사진은 볼륨에만 있으니 서버에서 확인한다.
+
+복사 전에 실패하면 사진이 기존 컨테이너 안에만 있으므로 볼륨 없이 기존 컨테이너를 그대로 되살린다.
 
 ## 실행 프로필
 
