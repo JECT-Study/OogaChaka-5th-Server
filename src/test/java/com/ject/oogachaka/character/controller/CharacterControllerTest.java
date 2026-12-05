@@ -119,6 +119,29 @@ class CharacterControllerTest {
         verify(characterService).unequip(3L, "HEAD");
     }
 
+    // 문자열·불리언·객체·배열 inventoryId는 null로 강제 변환되어 해제되지 않고 거절된다.
+    @Test
+    void 숫자가_아닌_인벤토리_번호는_해제하지_않고_거절한다() throws Exception {
+        for (String inventoryId : List.of("\"\"", "\"null\"", "\"501\"", "true", "{}", "[]", "[501]")) {
+            mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"inventoryId\":" + inventoryId + "}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_EQUIPMENT_REQUEST"));
+        }
+        verify(characterService, never()).unequip(any(), any());
+        verify(characterService, never()).equip(any(), any(), any());
+    }
+
+    @Test
+    void inventoryId_필드가_없으면_거절한다() throws Exception {
+        mvc.perform(put("/api/v1/characters/me/equipment/HEAD").contentType(MediaType.APPLICATION_JSON)
+                .content("{}"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.code").value("INVALID_EQUIPMENT_REQUEST"));
+        verify(characterService, never()).unequip(any(), any());
+        verify(characterService, never()).equip(any(), any(), any());
+    }
+
     // 소수 inventoryId는 정수로 잘라 다른 소품을 장착하지 않는다.
     @Test
     void 소수_인벤토리_번호는_거절한다() throws Exception {

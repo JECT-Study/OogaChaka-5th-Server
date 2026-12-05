@@ -69,7 +69,7 @@ public class CharacterController implements CharacterControllerDocs {
     public ResponseEntity<ApiResponse<EquipmentResponse>> updateEquipment(@AuthenticationPrincipal Long userId,
                                                                             @PathVariable String equipSlot,
                                                                             @RequestBody(required = false) EquipmentUpdateRequest body) {
-        if (body == null || !body.inventoryIdPresent()) {
+        if (body == null || !body.inventoryIdPresent() || !body.inventoryIdNumericOrNull()) {
             throw new BusinessException(ErrorCode.INVALID_EQUIPMENT_REQUEST);
         }
         if (body.inventoryId() == null) {
