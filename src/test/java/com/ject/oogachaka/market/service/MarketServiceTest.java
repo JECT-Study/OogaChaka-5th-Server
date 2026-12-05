@@ -268,6 +268,47 @@ class MarketServiceTest {
         verify(marketProductRepository).findById(301L);
     }
 
+    // 새 사진과 판매 중지가 함께 커밋되면, 다시 채운 행 기준으로 자녀에게는 새 사진을 주지 않는다.
+    @Test
+    void 다시_채운_상품이_판매_중지면_자녀의_사진_조회는_404이다() {
+        when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));
+        MarketProduct product = product(true, 500);
+        String newVersion = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        when(marketProductRepository.findById(301L)).thenReturn(Optional.of(product));
+        when(entityManager.contains(product)).thenReturn(true);
+        doAnswer(invocation -> {
+            product.assignImageUrl("/api/v1/images/market-items/301?v=" + newVersion);
+            product.changeActive(false);
+            return null;
+        }).when(entityManager).refresh(product, LockModeType.PESSIMISTIC_READ);
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(null);
+
+        assertThatThrownBy(() -> marketService.loadItemImage(3L, 301L))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.MARKET_ITEM_NOT_FOUND);
+        verify(imageStorage, never()).load("market-items/301/" + newVersion);
+    }
+
+    // 부모는 판매 중지 상품도 보므로 같은 경쟁 뒤에도 새 사진을 읽는다.
+    @Test
+    void 다시_채운_상품이_판매_중지여도_부모는_새_사진을_읽는다() {
+        when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        MarketProduct product = product(true, 500);
+        String newVersion = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        when(marketProductRepository.findById(301L)).thenReturn(Optional.of(product));
+        when(entityManager.contains(product)).thenReturn(true);
+        doAnswer(invocation -> {
+            product.assignImageUrl("/api/v1/images/market-items/301?v=" + newVersion);
+            product.changeActive(false);
+            return null;
+        }).when(entityManager).refresh(product, LockModeType.PESSIMISTIC_READ);
+        when(imageStorage.load(OLD_ITEM_KEY)).thenReturn(null);
+        ImageStorage.StoredImage stored = new ImageStorage.StoredImage(PNG, "image/png");
+        when(imageStorage.load("market-items/301/" + newVersion)).thenReturn(stored);
+
+        assertThat(marketService.loadItemImage(1L, 301L)).isSameAs(stored);
+    }
+
     @Test
     void 상품_사진이_없으면_조회는_404이다() {
         when(familyService.getFamilyMemberByUserId(3L)).thenReturn(FamilyMember.create(5L, 3L, FamilyRole.CHILD));

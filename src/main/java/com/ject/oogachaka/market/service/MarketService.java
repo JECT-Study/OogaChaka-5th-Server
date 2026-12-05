@@ -115,7 +115,7 @@ public class MarketService {
     }
 
     public MarketItemResponse get(Long userId, Long itemId) {
-        return MarketItemResponse.from(visibleProduct(userId, itemId));
+        return MarketItemResponse.from(visibleProduct(familyService.getFamilyMemberByUserId(userId), itemId));
     }
 
     /**
@@ -236,14 +236,18 @@ public class MarketService {
     }
 
     public StoredImage loadItemImage(Long userId, Long itemId) {
-        MarketProduct product = visibleProduct(userId, itemId);
+        FamilyMember member = familyService.getFamilyMemberByUserId(userId);
+        MarketProduct product = visibleProduct(member, itemId);
         StoredImage image = loadStored(itemKey(product));
         if (image != null) {
             return image;
         }
         // 같은 트랜잭션의 영속성 컨텍스트나 REPEATABLE READ 스냅샷은 교체 전 경로를 들고 있을 수 있다.
         // 잠금 조회로 커밋된 최신 행을 다시 채운 뒤 새 키를 읽는다.
-        return requireStored(itemKey(reloadProduct(product)), ErrorCode.MARKET_ITEM_NOT_FOUND);
+        // 새 사진과 함께 판매 중지가 커밋됐을 수 있으므로 다시 채운 행으로 공개 조건을 한 번 더 확인한다.
+        MarketProduct latest = reloadProduct(product);
+        requireVisible(member, latest);
+        return requireStored(itemKey(latest), ErrorCode.MARKET_ITEM_NOT_FOUND);
     }
 
     /** 관리 중이면 공유 잠금으로 다시 채워 현재 커밋된 경로를 읽는다. 아니면 저장소에서 다시 찾는다. */
@@ -343,13 +347,17 @@ public class MarketService {
         }
     }
 
-    private MarketProduct visibleProduct(Long userId, Long itemId) {
-        FamilyMember member = familyService.getFamilyMemberByUserId(userId);
+    private MarketProduct visibleProduct(FamilyMember member, Long itemId) {
         MarketProduct product = requireFamilyProduct(member, itemId);
+        requireVisible(member, product);
+        return product;
+    }
+
+    /** 자녀에게는 판매 중 상품만 보인다. 부모는 판매 중지 상품도 본다. */
+    private static void requireVisible(FamilyMember member, MarketProduct product) {
         if (member.getFamilyRole() == FamilyRole.CHILD && !product.isActive()) {
             throw new BusinessException(ErrorCode.MARKET_ITEM_NOT_FOUND);
         }
-        return product;
     }
 
     private MarketProduct requireFamilyProduct(FamilyMember member, Long itemId) {

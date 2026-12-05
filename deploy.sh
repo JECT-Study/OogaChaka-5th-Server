@@ -20,6 +20,9 @@ DEST="/opt/ooga/app"
 SOURCE="$(cd "$(dirname "$0")" && pwd)"
 APP_CONTAINER="oogachaka-app"
 APP_PROJECT="app"
+# docker-compose.yml의 상품 사진 볼륨 이름·위치와 같아야 한다.
+MARKET_IMAGE_VOLUME="oogachaka-market-images"
+MARKET_IMAGE_DIR="/app/data/market-images"
 
 if [ "$EUID" -ne 0 ]; then
     echo "[deploy] 관리자 권한으로 실행해야 합니다." >&2
@@ -128,6 +131,42 @@ find_app_container() {
 
 container_owner() {
     docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}' "$1"
+}
+
+# Copy market images out of a container that predates the volume. Re-running only merges version-keyed files.
+copy_market_images() {
+    local container="$1" source workdir
+    local archive="$STAGE/market-images.tar" errors="$STAGE/market-images.err"
+
+    if [ -n "$(docker inspect --format \
+        "{{range .Mounts}}{{if eq .Name \"$MARKET_IMAGE_VOLUME\"}}mounted{{end}}{{end}}" "$container")" ]; then
+        return 0
+    fi
+
+    # 기존 컨테이너가 쓰던 폴더를 찾는다. 상대 경로는 컨테이너 작업 폴더 기준이다.
+    source="$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$container" |
+        sed -n 's/^MARKET_IMAGE_DIR=//p' | tail -n 1)"
+    source="${source:-./data/market-images}"
+    if [[ "$source" != /* ]]; then
+        workdir="$(docker inspect --format '{{.Config.WorkingDir}}' "$container")"
+        source="${workdir%/}/${source#./}"
+    fi
+
+    # 복사 중 새 파일이 생기지 않도록 먼저 멈춘다. 실패하면 롤백이 기존 컨테이너를 다시 띄운다.
+    docker stop "$container" >/dev/null
+    if ! docker cp "$container:$source" - > "$archive" 2> "$errors"; then
+        if grep -qi 'could not find the file' "$errors"; then
+            echo "[deploy] 기존 컨테이너에 상품 사진 폴더가 없어 복사를 건너뜁니다: $source"
+            return 0
+        fi
+        cat "$errors" >&2
+        return 1
+    fi
+
+    docker run --rm -i --network none --user 0:0 --entrypoint sh \
+        -v "$MARKET_IMAGE_VOLUME:$MARKET_IMAGE_DIR" "$IMAGE" -c \
+        'tar -x -C "$1" --strip-components=1 && chown -R 10001:10001 "$1"' sh "$MARKET_IMAGE_DIR" < "$archive"
+    echo "[deploy] 기존 상품 사진을 볼륨으로 복사했습니다: $source"
 }
 
 # Restore the original container even when the previous deployment has no Compose files.
@@ -256,6 +295,12 @@ if [ -n "$LEGACY_CONTAINER" ]; then
     fi
     docker rename "$LEGACY_CONTAINER" "$legacy_name"
     echo "[deploy] 기존 컨테이너 보관: $legacy_name"
+fi
+
+echo "[deploy] 상품 사진 볼륨 준비"
+docker volume create "$MARKET_IMAGE_VOLUME" >/dev/null
+if [ -n "$current_container" ]; then
+    copy_market_images "$current_container"
 fi
 
 echo "[deploy] 컨테이너 갱신"

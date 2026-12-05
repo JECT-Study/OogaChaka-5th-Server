@@ -1,6 +1,7 @@
 package com.ject.oogachaka.market.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 
@@ -76,6 +77,7 @@ class MarketServiceIntegrationTest extends MySqlIntegrationTest {
     private static final long TIMEOUT_SECONDS = 30;
     private static final byte[] JPEG = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1};
     private static final byte[] PNG = {(byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 2};
+    private static final byte[] INACTIVE = "{\"isActive\":false}".getBytes(StandardCharsets.UTF_8);
 
     @TempDir
     static Path imageDirectory;
@@ -215,6 +217,46 @@ class MarketServiceIntegrationTest extends MySqlIntegrationTest {
             assertThat(marketService.get(family.childId(), itemId).imageUrl()).isEqualTo(created.imageUrl());
             runInOtherTransaction(() -> marketService.update(family.firstParentId(), itemId, null, PNG, "image/png"));
             return marketService.loadItemImage(family.childId(), itemId);
+        });
+
+        assertThat(image.content()).containsExactly(PNG);
+        assertThat(image.contentType()).isEqualTo("image/png");
+    }
+
+    // 자녀가 판매 중 상품을 읽은 뒤 부모가 새 사진과 판매 중지를 함께 커밋하면, 이전 파일이 지워져 다시 채운 행은 판매 중지다.
+    // 자녀는 한 번도 공개되지 않은 새 사진을 받지 않고 404를 받는다.
+    @Test
+    void 같은_트랜잭션에서_사진_교체와_판매_중지가_커밋되면_자녀에게는_404이다() {
+        FamilyFixture family = saveFamily(0, 0);
+        MarketItemResponse created = marketService.create(family.firstParentId(), json("떡볶이"), JPEG, "image/jpeg");
+        Long itemId = created.itemId();
+        List<String> originalFiles = files("market-items/" + itemId);
+
+        Throwable thrown = newTransaction().execute(status -> {
+            assertThat(marketService.get(family.childId(), itemId).isActive()).isTrue();
+            runInOtherTransaction(() -> marketService.update(family.firstParentId(), itemId, INACTIVE, PNG, "image/png"));
+            assertThat(files("market-items/" + itemId)).hasSize(1).doesNotContainAnyElementsOf(originalFiles);
+            Throwable error = catchThrowable(() -> marketService.loadItemImage(family.childId(), itemId));
+            // 서비스 예외가 참여한 트랜잭션을 롤백 전용으로 표시했으므로 바깥 트랜잭션도 롤백으로 끝낸다.
+            status.setRollbackOnly();
+            return error;
+        });
+
+        assertThat(thrown).isInstanceOfSatisfying(BusinessException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.MARKET_ITEM_NOT_FOUND));
+    }
+
+    // 부모는 판매 중지 상품도 보므로 같은 경쟁 뒤에도 다시 채운 경로로 새 사진을 받는다.
+    @Test
+    void 같은_트랜잭션에서_사진_교체와_판매_중지가_커밋되어도_부모는_새_사진을_본다() {
+        FamilyFixture family = saveFamily(0, 0);
+        MarketItemResponse created = marketService.create(family.firstParentId(), json("떡볶이"), JPEG, "image/jpeg");
+        Long itemId = created.itemId();
+
+        StoredImage image = newTransaction().execute(status -> {
+            assertThat(marketService.get(family.secondParentId(), itemId).isActive()).isTrue();
+            runInOtherTransaction(() -> marketService.update(family.firstParentId(), itemId, INACTIVE, PNG, "image/png"));
+            return marketService.loadItemImage(family.secondParentId(), itemId);
         });
 
         assertThat(image.content()).containsExactly(PNG);

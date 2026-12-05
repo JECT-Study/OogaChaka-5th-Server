@@ -80,6 +80,18 @@ DB와 Redis 주소는 EC2에서 접근 가능한 주소를 사용한다.
 배포 파일 묶음에는 docker-compose.yml, deploy.sh, post-deploy.sh, cleanup-app-images.sh를 포함한다.
 실행 비밀값은 S3 배포 묶음에 포함하지 않는다.
 
+## 상품 사진 보관
+
+상품 사진과 구매 스냅샷은 Docker 볼륨 `oogachaka-market-images`에 저장하고 컨테이너의 `/app/data/market-images`에 연결한다.
+Compose가 `MARKET_IMAGE_DIR`을 이 경로로 지정하므로 .env.runtime의 같은 값은 사용되지 않는다.
+볼륨은 deploy.sh가 만들며 Compose에서는 external로 사용한다. 컨테이너를 새로 만들거나 `docker compose down -v`를 실행해도 지워지지 않는다.
+새 볼륨은 이미지의 폴더 소유자(10001:10001)를 물려받는다.
+
+기존 컨테이너에 이 볼륨이 연결되어 있지 않으면 deploy.sh가 교체 전에 기존 컨테이너를 멈추고 사진 폴더를 볼륨으로 복사한다.
+기존 폴더는 컨테이너의 `MARKET_IMAGE_DIR`(없으면 작업 폴더 기준 `./data/market-images`)이다. 폴더가 없으면 복사를 건너뛴다.
+복사가 실패하면 배포를 실패로 처리하고 기존 컨테이너를 복구한다. 롤백 뒤 다시 배포해 한 번 더 복사해도 파일 키에 버전이 있어 같은 키는 같은 내용이다.
+볼륨 백업과 S3 이전은 이 단계에 포함하지 않는다.
+
 ## 실행 프로필
 
 같은 Docker 이미지를 사용하고 실행할 때 프로필을 선택한다.
