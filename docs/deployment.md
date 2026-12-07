@@ -75,6 +75,7 @@ DB와 Redis 주소는 EC2에서 접근 가능한 주소를 사용한다.
 | /opt/ooga/app/docker-compose.yml | 앱 실행 구성 |
 | /opt/ooga/app/.env | APP_IMAGE 주소와 APP_PROFILE |
 | /opt/ooga/app/.env.runtime | 앱 실행 설정·비밀값 |
+| /opt/ooga/app/.compose-project | 부팅 유닛이 쓰는 Compose 프로젝트 이름. 기본값은 app |
 | /opt/ooga/app/docker-compose.override.yml | 롤백 때만 생성. 이전 설정에 상품 사진 볼륨 추가 |
 | /etc/systemd/system/ooga-app.service | 재부팅 후 docker compose로 앱을 다시 띄우는 유닛 |
 
@@ -88,7 +89,9 @@ DB와 Redis 주소는 EC2에서 접근 가능한 주소를 사용한다.
 누군가 `docker stop`이나 `docker compose down`으로 앱을 멈춘 뒤 서버가 재부팅되면, 컨테이너는 다시 올라오지 않는다.
 
 그래서 App EC2에는 `ooga-app.service`를 등록한다.
-부팅 때 `/opt/ooga/app`에서 `docker compose -p app up -d --no-deps app`을 실행한다.
+부팅 때 `/opt/ooga/app`에서 `docker compose up -d --no-deps app`을 실행한다.
+프로젝트 이름은 기본적으로 `app`이고, 배포가 성공하면 `/opt/ooga/app/.compose-project`에 실제 사용한 이름을 저장해 유닛이 같은 값을 쓴다.
+백업 설정이 불완전한 기존 컨테이너를 교체할 때는 잠시 `ooga-app-migration`을 쓸 수 있다.
 배포 스크립트는 유닛 파일이 없거나 내용이 달라졌을 때만 복사한 뒤 `daemon-reload`하고, `systemctl enable`만 한다.
 배포 과정에서 앱을 두 번 띄우지 않도록 `--now`나 restart는 하지 않는다.
 

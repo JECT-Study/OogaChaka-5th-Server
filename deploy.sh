@@ -289,6 +289,21 @@ restore_legacy_container() {
     return "$result"
 }
 
+# 성공한 배포의 Compose 프로젝트 이름을 남겨 부팅 유닛이 같은 값을 쓰게 한다.
+# 기본 배포 경로는 기존과 같이 app이다.
+persist_compose_project() {
+    case "$APP_PROJECT" in
+        ''|*[!a-zA-Z0-9_-]*)
+            echo "[deploy] Compose 프로젝트 이름이 올바르지 않습니다: $APP_PROJECT" >&2
+            exit 1
+            ;;
+    esac
+
+    echo "[deploy] Compose 프로젝트 저장: $APP_PROJECT"
+    printf 'COMPOSE_PROJECT_NAME=%s\n' "$APP_PROJECT" > "$STAGE/.compose-project"
+    install -m 600 "$STAGE/.compose-project" "$DEST/.compose-project"
+}
+
 # 부팅 때 compose up을 실행하는 systemd 유닛을 설치한다.
 # 배포가 이미 앱을 띄우므로 enable만 하고 start·재시작은 하지 않는다.
 install_boot_unit() {
@@ -450,6 +465,7 @@ if [ -n "${POST_DEPLOY_CONTEXT:-}" ]; then
     fi
 fi
 
+persist_compose_project
 install_boot_unit
 
 echo "[deploy] 기동 확인 완료: $IMAGE"

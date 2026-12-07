@@ -17,10 +17,17 @@ class OogaAppUnitTest(unittest.TestCase):
         self.assertIn('After=docker.service network-online.target', text)
         self.assertIn('Type=oneshot', text)
         self.assertIn('RemainAfterExit=yes', text)
+        self.assertIn('Environment=COMPOSE_PROJECT_NAME=app', text)
+        self.assertIn('EnvironmentFile=-/opt/ooga/app/.compose-project', text)
         self.assertIn(
-            'ExecStart=/usr/bin/docker compose -p app --project-directory /opt/ooga/app up -d --no-deps app',
+            'ExecStart=/usr/bin/docker compose -p ${COMPOSE_PROJECT_NAME} --project-directory /opt/ooga/app up -d --no-deps app',
             text,
         )
+        self.assertIn(
+            'ExecStop=/usr/bin/docker compose -p ${COMPOSE_PROJECT_NAME} --project-directory /opt/ooga/app stop app',
+            text,
+        )
+        self.assertNotIn(' -p app ', text)
         self.assertIn('WantedBy=multi-user.target', text)
 
     def test_workflow_packs_unit_file(self):
@@ -40,6 +47,16 @@ class OogaAppUnitTest(unittest.TestCase):
         self.assertGreater(success, 0)
         self.assertGreater(install, success)
 
+    def test_deploy_persists_compose_project_after_success(self):
+        self.assertIn('persist_compose_project', DEPLOY)
+        self.assertIn("printf 'COMPOSE_PROJECT_NAME=%s\\n' \"$APP_PROJECT\"", DEPLOY)
+        self.assertIn('"$DEST/.compose-project"', DEPLOY)
+        success = DEPLOY.rfind('ACTIVATED=0')
+        persist = DEPLOY.rfind('persist_compose_project')
+        install = DEPLOY.rfind('install_boot_unit')
+        self.assertGreater(persist, success)
+        self.assertGreater(install, persist)
+
     def test_deploy_installs_unit_idempotently(self):
         self.assertIn('cmp -s', DEPLOY)
         self.assertIn('/etc/systemd/system/ooga-app.service', DEPLOY)
@@ -48,6 +65,7 @@ class OogaAppUnitTest(unittest.TestCase):
     def test_docs_mention_boot_unit(self):
         self.assertIn('/etc/systemd/system/ooga-app.service', DOCS)
         self.assertIn('deploy/ooga-app.service', DOCS)
+        self.assertIn('/opt/ooga/app/.compose-project', DOCS)
         self.assertIn('systemctl is-enabled ooga-app.service', DOCS)
 
     def test_missing_unit_fails_closed(self):
