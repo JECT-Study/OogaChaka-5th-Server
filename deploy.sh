@@ -289,6 +289,28 @@ restore_legacy_container() {
     return "$result"
 }
 
+# 부팅 때 compose up을 실행하는 systemd 유닛을 설치한다.
+# 배포가 이미 앱을 띄우므로 enable만 하고 start·재시작은 하지 않는다.
+install_boot_unit() {
+    local src="$SOURCE/deploy/ooga-app.service"
+    local dest="/etc/systemd/system/ooga-app.service"
+
+    if [ ! -f "$src" ]; then
+        echo "[deploy] systemd 유닛 파일이 없습니다: $src" >&2
+        exit 1
+    fi
+
+    if [ ! -f "$dest" ] || ! cmp -s "$src" "$dest"; then
+        echo "[deploy] systemd 유닛 설치"
+        install -m 644 "$src" "$dest"
+        systemctl daemon-reload
+    else
+        echo "[deploy] systemd 유닛이 최신입니다"
+    fi
+
+    systemctl enable ooga-app.service
+}
+
 rollback() {
     local result="$1"
     trap - ERR
@@ -427,4 +449,7 @@ if [ -n "${POST_DEPLOY_CONTEXT:-}" ]; then
         echo "[deploy] 정리용 이전 이미지 기록 실패. 배포는 성공했습니다." >&2
     fi
 fi
+
+install_boot_unit
+
 echo "[deploy] 기동 확인 완료: $IMAGE"

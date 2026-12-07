@@ -76,10 +76,28 @@ DB와 Redis 주소는 EC2에서 접근 가능한 주소를 사용한다.
 | /opt/ooga/app/.env | APP_IMAGE 주소와 APP_PROFILE |
 | /opt/ooga/app/.env.runtime | 앱 실행 설정·비밀값 |
 | /opt/ooga/app/docker-compose.override.yml | 롤백 때만 생성. 이전 설정에 상품 사진 볼륨 추가 |
+| /etc/systemd/system/ooga-app.service | 재부팅 후 docker compose로 앱을 다시 띄우는 유닛 |
 
 이미지는 Git 커밋 SHA로 태그하고, EC2에는 이미지 digest를 지정하여 배포한다.
-배포 파일 묶음에는 docker-compose.yml, deploy.sh, post-deploy.sh, cleanup-app-images.sh를 포함한다.
+배포 파일 묶음에는 docker-compose.yml, deploy.sh, post-deploy.sh, cleanup-app-images.sh, deploy/ooga-app.service를 포함한다.
 실행 비밀값은 S3 배포 묶음에 포함하지 않는다.
+
+## 재부팅 시 자동 기동
+
+`docker.service`와 앱 컨테이너의 `restart: unless-stopped`만으로는 부족할 수 있다.
+누군가 `docker stop`이나 `docker compose down`으로 앱을 멈춘 뒤 서버가 재부팅되면, 컨테이너는 다시 올라오지 않는다.
+
+그래서 App EC2에는 `ooga-app.service`를 등록한다.
+부팅 때 `/opt/ooga/app`에서 `docker compose -p app up -d --no-deps app`을 실행한다.
+배포 스크립트는 유닛 파일이 없거나 내용이 달라졌을 때만 복사한 뒤 `daemon-reload`하고, `systemctl enable`만 한다.
+배포 과정에서 앱을 두 번 띄우지 않도록 `--now`나 restart는 하지 않는다.
+
+확인:
+
+```bash
+systemctl is-enabled ooga-app.service
+systemctl status ooga-app.service
+```
 
 ## 상품 사진 보관
 
