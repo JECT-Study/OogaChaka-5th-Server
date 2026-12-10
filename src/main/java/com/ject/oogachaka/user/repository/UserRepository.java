@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
+/** 잔액 변경용 행 잠금은 UserService.lockUser가 EntityManager의 PESSIMISTIC_WRITE 조회로 한다. */
 public interface UserRepository extends JpaRepository<User, Long> {
 
     @Modifying

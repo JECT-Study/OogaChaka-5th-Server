@@ -51,6 +51,9 @@ application-local.yaml
 *.jks
 *.keystore
 
+### Local market image files (stand-in until object storage) ###
+data/
+
 ### Logs and JVM crash reports ###
 logs/
 *.log

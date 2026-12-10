@@ -433,8 +433,9 @@ Jasypt와 데이터 암호화 키를 새로 생성하거나 교체하는 작업�
 키는 `TestCryptoKeys`에서 생성한 테스트 전용 더미 값을 사용한다.
 
 `./gradlew test`는 외부 DB나 별도 서버 없이 단위·MVC 테스트를 실행한다.
-Docker가 필요한 통합 테스트와 전용 실행 작업·의존성은 유지하지 않는다.
-현재 자동 테스트는 실제 Redis/MySQL 동작, JPA Converter 주입, 암호문 컬럼 용량을 검증하지 않는다.
+포인트 시간대·잔액 동시성은 mock으로 검증할 수 없어 Testcontainers MySQL 통합 테스트(`support/MySqlIntegrationTest` 상속)로 검증한다.
+이 테스트는 `./gradlew test`에 포함되지만 Docker가 없으면 건너뛰므로, Docker 없이도 `./gradlew test`는 통과한다.
+그 외 자동 테스트는 실제 Redis 동작, JPA Converter 주입, 암호문 컬럼 용량을 검증하지 않는다.
 
 ## Jasypt 선택 근거
 

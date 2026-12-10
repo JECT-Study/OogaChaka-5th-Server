@@ -187,6 +187,19 @@ class AuthSecurityWebMvcTest {
     }
 
     // 웹 origin 추가가 기존 메서드·헤더 허용 범위를 넓히지 않아야 한다.
+    // 구매 재시도 헤더를 포함한 사전 요청도 허용 출처에서는 JWT 없이 통과해야 한다.
+    @Test
+    void idempotencyKeyPreflightIsAllowed() throws Exception {
+        mvc.perform(options("/api/v1/market/items/1/purchases").header("Origin", "https://app.example")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,content-type,idempotency-key"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Access-Control-Allow-Origin", "https://app.example"))
+            .andExpect(header().string("Access-Control-Allow-Headers",
+                org.hamcrest.Matchers.containsStringIgnoringCase("Idempotency-Key")));
+    }
+
+    // 허용된 웹 출처의 로그아웃 사전 요청은 JWT 없이 성공하고 해당 출처를 CORS 응답 헤더에 포함해야 한다.
     @Test
     void unsupportedPreflightMethodAndHeaderRemainRejected() throws Exception {
         mvc.perform(options("/api/v1/auth/social-login").header("Origin", "https://oogachaka.app")

@@ -13,9 +13,21 @@ services:
     environment:
       SERVER_PORT: "8080"
       SPRING_PROFILES_ACTIVE: ${APP_PROFILE:-dev}
+      # 볼륨 위치와 맞추기 위해 .env.runtime의 값보다 우선한다.
+      MARKET_IMAGE_DIR: /app/data/market-images
+
+    # 상품 사진과 구매 스냅샷은 컨테이너를 새로 만들어도 남아야 한다.
+    volumes:
+      - market-images:/app/data/market-images
 
     logging:
       driver: json-file
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  # deploy.sh가 만든다. Compose 프로젝트 이름이 바뀌어도 같은 볼륨을 쓰고 down -v로 지워지지 않는다.
+  market-images:
+    name: oogachaka-market-images
+    external: true
