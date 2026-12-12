@@ -19,6 +19,7 @@ import java.time.LocalDateTime;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -37,6 +38,18 @@ public class FamilyService {
     private final UserService userService;
     private final FamilyRepository familyRepository;
     private final InviteCodeStore inviteCodeStore;
+
+    public Optional<FamilyRole> findFamilyRole(Long userId) {
+        return familyMemberRepository.findByUserId(userId).map(FamilyMember::getFamilyRole);
+    }
+
+    // 사용자와 같은 가족의 부모 ID를 구성원의 직접 사용자 링크에서 찾는다. 미소속이면 빈 목록이다.
+    public List<Long> listParentUserIds(Long userId) {
+        return familyMemberRepository.findByUserId(userId)
+            .map(member -> familyMemberRepository.findAllByFamilyIdAndFamilyRole(member.getFamilyId(), FamilyRole.PARENT))
+            .map(parents -> parents.stream().map(FamilyMember::getUserId).toList())
+            .orElse(List.of());
+    }
 
     @Transactional
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request) {

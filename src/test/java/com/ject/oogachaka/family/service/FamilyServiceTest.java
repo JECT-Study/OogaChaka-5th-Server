@@ -3,6 +3,7 @@ package com.ject.oogachaka.family.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -63,6 +64,42 @@ class FamilyServiceTest {
 
     @InjectMocks
     private FamilyService service;
+
+    // 인증 User ID와 구성원 PK가 달라도 직접 userId 링크로 역할을 찾는다.
+    @Test
+    void 구성원_PK가_아닌_사용자_ID로_역할을_찾는다() {
+        when(familyMemberRepository.findByUserId(7L))
+            .thenReturn(Optional.of(member(20L, 5L, 7L, FamilyRole.CHILD)));
+
+        assertThat(service.findFamilyRole(7L)).contains(FamilyRole.CHILD);
+        verify(familyMemberRepository, never()).findById(any());
+    }
+
+    // 가족 미소속은 필수 소속 조회 오류 없이 선택 역할이 비어 있다.
+    @Test
+    void 미소속_사용자의_역할은_비어_있다() {
+        when(familyMemberRepository.findByUserId(7L)).thenReturn(Optional.empty());
+
+        assertThat(service.findFamilyRole(7L)).isEmpty();
+        verifyNoInteractions(userService);
+    }
+
+    // 구성원과 같은 가족의 PARENT 구성원을 찾아 그 사용자 ID를 돌려준다.
+    @Test
+    void 같은_가족의_부모_사용자_ID를_찾는다() {
+        when(familyMemberRepository.findByUserId(3L)).thenReturn(Optional.of(member(20L, 5L, 3L, FamilyRole.CHILD)));
+        when(familyMemberRepository.findAllByFamilyIdAndFamilyRole(5L, FamilyRole.PARENT))
+            .thenReturn(List.of(member(21L, 5L, 1L, FamilyRole.PARENT), member(22L, 5L, 2L, FamilyRole.PARENT)));
+
+        assertThat(service.listParentUserIds(3L)).containsExactly(1L, 2L);
+    }
+
+    // 사용자의 직접 구성원 링크가 없으면 부모 수신자 목록이 비어 있다.
+    @Test
+    void 가족이_없으면_빈_목록이다() {
+        when(familyMemberRepository.findByUserId(3L)).thenReturn(Optional.empty());
+        assertThat(service.listParentUserIds(3L)).isEmpty();
+    }
 
     // 이미 구성원이 있는 사용자가 가족 생성을 요청하면 FAMILY_ALREADY_JOINED로 거절한다.
     @Test
