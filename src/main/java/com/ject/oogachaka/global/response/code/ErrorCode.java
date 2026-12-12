@@ -37,8 +37,8 @@ public enum ErrorCode {
     FAMILY_INVITE_CODE_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_INVITE_CODE_NOT_FOUND", "유효하지 않은 초대코드입니다."),
 
     MISSION_NOT_FOUND(HttpStatus.NOT_FOUND, "MISSION_NOT_FOUND", "존재하지 않는 미션입니다."),
-    MISSION_INVALID_STATUS(HttpStatus.CONFLICT, "MISSION_INVALID_STATUS", "현재 미션 상태에서는 할 수 없는 요청입니다.");
-  
+    MISSION_INVALID_STATUS(HttpStatus.CONFLICT, "MISSION_INVALID_STATUS", "현재 미션 상태에서는 할 수 없는 요청입니다."),
+
     INVALID_QUERY_PARAMETER(HttpStatus.BAD_REQUEST, "INVALID_QUERY_PARAMETER", "요청 조건이 올바르지 않습니다."),
     INSUFFICIENT_POINTS(HttpStatus.CONFLICT, "INSUFFICIENT_POINTS", "포인트가 부족합니다."),
     POINT_OVERFLOW(HttpStatus.CONFLICT, "POINT_OVERFLOW", "포인트가 저장 범위를 초과했습니다."),
