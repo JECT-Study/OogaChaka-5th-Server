@@ -2,12 +2,15 @@ package com.ject.oogachaka.user.service;
 
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
+import com.ject.oogachaka.user.dto.UserPushPreferenceRequest;
+import com.ject.oogachaka.user.dto.UserPushPreferenceResponse;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.repository.UserRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.hibernate.LockMode;
 import org.hibernate.engine.spi.EntityEntry;
@@ -40,6 +43,21 @@ public class UserService {
     @Transactional(propagation = Propagation.MANDATORY)
     public void addPoint(Long userId, long amount) {
         userRepository.addPoint(userId, amount);
+    }
+
+    public UserPushPreferenceResponse getPushPreference(Long userId) {
+        return UserPushPreferenceResponse.from(getUser(userId));
+    }
+
+    @Transactional
+    public UserPushPreferenceResponse updatePushPreference(Long userId, UserPushPreferenceRequest request) {
+        User user = getUser(userId);
+        user.updatePushEnabled(request.enabled());
+        return UserPushPreferenceResponse.from(user);
+    }
+
+    public Set<Long> listPushEnabledUserIds(Collection<Long> userIds) {
+        return Set.copyOf(userRepository.findPushEnabledUserIds(userIds));
     }
 
     public List<User> listUsers(Collection<Long> userIds) {

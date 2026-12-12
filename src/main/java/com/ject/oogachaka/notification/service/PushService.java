@@ -2,8 +2,10 @@ package com.ject.oogachaka.notification.service;
 
 import com.ject.oogachaka.notification.entity.DeviceToken;
 import com.ject.oogachaka.notification.repository.DeviceTokenRepository;
+import com.ject.oogachaka.user.service.UserService;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -17,9 +19,18 @@ public class PushService {
 
     private final DeviceTokenRepository deviceTokenRepository;
     private final PushSender pushSender;
+    private final UserService userService;
 
     public void sendToUsers(Collection<Long> userIds, PushNotification notification) {
         List<DeviceToken> devices = deviceTokenRepository.findAllByUserIdIn(userIds);
+        if (devices.isEmpty()) {
+            return;
+        }
+
+        // 이벤트 액터가 아닌 기기 소유자의 최신 계정 설정을 외부 전송 직전에 확인한다.
+        Set<Long> enabledUserIds = userService.listPushEnabledUserIds(
+            devices.stream().map(DeviceToken::getUserId).distinct().toList());
+        devices = devices.stream().filter(device -> enabledUserIds.contains(device.getUserId())).toList();
         if (devices.isEmpty()) {
             return;
         }
