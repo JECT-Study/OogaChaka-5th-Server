@@ -1,6 +1,7 @@
 package com.ject.oogachaka.user.entity;
 
 import com.ject.oogachaka.global.entity.BaseTimeEntity;
+import com.ject.oogachaka.global.image.ImageUrls;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.GeneratedValue;
@@ -31,6 +32,9 @@ public class User extends BaseTimeEntity {
     @Column(length = 2048)
     private String profileImageUrl;
 
+    @Column(length = 36, unique = true)
+    private String profileImageId;
+
     public static User create(String nickname) {
         return User.builder()
                 .nickname(nickname)
@@ -53,6 +57,7 @@ public class User extends BaseTimeEntity {
         }
         if (profileImageUrl != null) {
             this.profileImageUrl = profileImageUrl;
+            this.profileImageId = null;
         }
     }
 
@@ -61,4 +66,12 @@ public class User extends BaseTimeEntity {
         this.point = point;
     }
 
+    public void updateProfileImage(String imageId) {
+        this.profileImageId = imageId;
+        this.profileImageUrl = null;
+    }
+
+    public String getProfileImageUrl() {
+        return profileImageId == null ? profileImageUrl : ImageUrls.fromId(profileImageId);
+    }
 }

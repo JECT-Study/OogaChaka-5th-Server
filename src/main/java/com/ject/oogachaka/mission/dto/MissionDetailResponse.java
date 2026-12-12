@@ -21,7 +21,7 @@ public record MissionDetailResponse(
     @Schema(description = "생성자", example = "{\"userId\":41,\"nickname\":\"우가\",\"familyRole\":\"PARENT\"}") MissionUserResponse createdBy,
     @Schema(description = "담당 자녀", example = "{\"userId\":42,\"nickname\":\"차카\",\"familyRole\":\"CHILD\"}") MissionUserResponse assignedChild,
     @Schema(description = "완료 승인 시각 (오프셋 포함)", example = "2026-11-22T08:00:00Z") OffsetDateTime completedAt,
-    @Schema(description = "최근 인증 사진 URL. 이미지 업로드 기능이 생기면 업로드 API가 돌려주는 이미지 ID로 바뀌는 임시 형식", example = "https://example.com/book.jpg") String completionImageUrl,
+    @Schema(description = "최근 인증 사진 URL. 업로드된 이미지는 Bearer 인증이 필요한 /api/v1/images/{id}, 기존 URL은 저장된 값", example = "/api/v1/images/27d127da-e7a9-4f33-a285-e1975894fa03") String completionImageUrl,
     @Schema(description = "최근 인증 메시지", example = "책을 다 읽었어요.") String completionMessage,
     @Schema(description = "최근 인증 요청 시각 (오프셋 포함)", example = "2026-11-22T07:00:00Z") OffsetDateTime completionRequestedAt,
     @Schema(description = "가장 최근 등록 또는 인증 반려 사유", example = "사진을 다시 찍어 주세요.") String rejectionReason) {

@@ -63,7 +63,7 @@ class UserProfileServiceTest {
     @Test
     void 부모는_이미지만_바꾸고_생략한_닉네임은_유지한다() {
         User user = profile();
-        when(userService.getUser(USER_ID)).thenReturn(user);
+        when(userService.lockUser(USER_ID)).thenReturn(user);
         when(familyService.findFamilyRole(USER_ID)).thenReturn(Optional.of(FamilyRole.PARENT));
 
         UserProfileResponse response = service.updateMyProfile(USER_ID,
@@ -73,14 +73,14 @@ class UserProfileServiceTest {
         assertThat(response.profileImageUrl()).isEqualTo("https://example.com/sea.png");
         assertThat(response.familyRole()).isEqualTo(FamilyRole.PARENT);
         var calls = inOrder(userService, familyService);
-        calls.verify(userService).getUser(USER_ID);
+        calls.verify(userService).lockUser(USER_ID);
         calls.verify(familyService).findFamilyRole(USER_ID);
     }
 
     // 미소속 사용자가 닉네임만 보내면 기존 이미지 URL을 유지하고 역할은 null이다.
     @Test
     void 미소속_사용자는_닉네임만_바꾸고_이미지는_유지한다() {
-        when(userService.getUser(USER_ID)).thenReturn(profile());
+        when(userService.lockUser(USER_ID)).thenReturn(profile());
         when(familyService.findFamilyRole(USER_ID)).thenReturn(Optional.empty());
 
         UserProfileResponse response = service.updateMyProfile(USER_ID, new UserProfileUpdateRequest("바다", null));
@@ -94,7 +94,7 @@ class UserProfileServiceTest {
     @Test
     void 자녀의_수정은_프로필을_바꾸기_전에_거절한다() {
         User user = profile();
-        when(userService.getUser(USER_ID)).thenReturn(user);
+        when(userService.lockUser(USER_ID)).thenReturn(user);
         when(familyService.findFamilyRole(USER_ID)).thenReturn(Optional.of(FamilyRole.CHILD));
 
         assertThatThrownBy(() -> service.updateMyProfile(USER_ID,
@@ -109,7 +109,8 @@ class UserProfileServiceTest {
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void 없는_사용자는_가족_조회_전에_거절한다(boolean update) {
-        when(userService.getUser(USER_ID)).thenThrow(new BusinessException(ErrorCode.USER_NOT_FOUND));
+        if (update) when(userService.lockUser(USER_ID)).thenThrow(new BusinessException(ErrorCode.USER_NOT_FOUND));
+        else when(userService.getUser(USER_ID)).thenThrow(new BusinessException(ErrorCode.USER_NOT_FOUND));
 
         assertThatThrownBy(() -> {
             if (update) service.updateMyProfile(USER_ID, new UserProfileUpdateRequest("바다", null));
