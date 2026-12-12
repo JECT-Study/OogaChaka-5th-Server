@@ -13,7 +13,7 @@ public record MissionHistoryResponse(
     @Schema(description = "행동 유형", example = "COMPLETION_REQUESTED") MissionActionType actionType,
     @Schema(description = "행동한 사용자", example = "{\"userId\":42,\"nickname\":\"차카\",\"familyRole\":\"CHILD\"}") MissionUserResponse actor,
     @Schema(description = "인증 메시지 또는 반려 사유", example = "책을 다 읽었어요.") String message,
-    @Schema(description = "인증 사진 URL. 이미지 업로드 기능이 생기면 업로드 API가 돌려주는 이미지 ID로 바뀌는 임시 형식", example = "https://example.com/book.jpg") String imageUrl,
+    @Schema(description = "인증 사진 URL. 업로드된 이미지는 Bearer 인증이 필요한 /api/v1/images/{id}, 기존 URL은 저장된 값", example = "/api/v1/images/27d127da-e7a9-4f33-a285-e1975894fa03") String imageUrl,
     @Schema(description = "행동 시각 (오프셋 포함)", example = "2026-11-22T07:00:00Z") OffsetDateTime createdAt) {
 
     public static MissionHistoryResponse of(MissionHistory history, User actor, Mission mission) {

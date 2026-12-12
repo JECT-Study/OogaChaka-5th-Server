@@ -8,6 +8,7 @@ import com.ject.oogachaka.family.repository.FamilyRepository;
 import com.ject.oogachaka.family.repository.InviteCodeStore;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.global.config.JpaConfig;
+import com.ject.oogachaka.global.image.service.ImageService;
 import com.ject.oogachaka.global.crypto.EncryptionService;
 import com.ject.oogachaka.global.crypto.TestCryptoKeys;
 import com.ject.oogachaka.point.service.PointService;
@@ -56,7 +57,7 @@ import org.testcontainers.utility.MountableFile;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({
     JpaConfig.class, MySqlIntegrationTest.CryptoTestConfig.class,
-    UserService.class, FamilyService.class, PointService.class
+    UserService.class, FamilyService.class, PointService.class, ImageService.class
 })
 public abstract class MySqlIntegrationTest {
 

@@ -1,6 +1,7 @@
 package com.ject.oogachaka.mission.entity;
 
 import com.ject.oogachaka.global.entity.BaseCreatedEntity;
+import com.ject.oogachaka.global.image.ImageUrls;
 import com.ject.oogachaka.mission.enums.MissionActionType;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -48,14 +49,27 @@ public class MissionHistory extends BaseCreatedEntity {
     @Column(length = 2048)
     private String imageUrl;
 
+    @Column(length = 36, unique = true)
+    private String imageId;
+
     public static MissionHistory create(Long missionId, Long actorUserId, MissionActionType actionType,
                                         String message, String imageUrl) {
+        return create(missionId, actorUserId, actionType, message, imageUrl, null);
+    }
+
+    public static MissionHistory create(Long missionId, Long actorUserId, MissionActionType actionType,
+                                        String message, String imageUrl, String imageId) {
         return MissionHistory.builder()
                 .missionId(missionId)
                 .actorUserId(actorUserId)
                 .actionType(actionType)
                 .message(message)
                 .imageUrl(imageUrl)
+                .imageId(imageId)
                 .build();
+    }
+
+    public String getImageUrl() {
+        return imageId == null ? imageUrl : ImageUrls.fromId(imageId);
     }
 }

@@ -3,6 +3,7 @@ package com.ject.oogachaka.mission.controller;
 import com.ject.oogachaka.global.config.OpenApiConfig;
 import com.ject.oogachaka.global.response.ApiResponse;
 import com.ject.oogachaka.mission.dto.MissionCompletionRequest;
+import com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest;
 import com.ject.oogachaka.mission.dto.MissionCreateRequest;
 import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
 import com.ject.oogachaka.mission.dto.MissionDetailResponse;
@@ -19,6 +20,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import java.time.LocalDate;
 import java.util.List;
 import org.springdoc.core.annotations.ParameterObject;
+import org.springframework.web.multipart.MultipartFile;
 
 @Tag(name = "미션", description = "가족 미션 등록, 완료 인증 및 조회")
 public interface MissionControllerDocs {
@@ -51,6 +53,13 @@ public interface MissionControllerDocs {
             + "담당 자녀가 아니면 403 FORBIDDEN, 미션을 찾을 수 없으면 404 MISSION_NOT_FOUND, 상태 충돌은 409 MISSION_INVALID_STATUS다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<MissionResponse> requestCompletion(Long userId, Long id, MissionCompletionRequest request);
+
+    @Operation(summary = "사진 파일로 완료 인증 요청·재도전",
+        description = "multipart/form-data의 request(application/json: message 선택)와 file(필수 PNG/JPEG, 1~5242880바이트)을 보낸다. "
+            + "같은 가족의 담당 자녀만 TODO·REJECTED에서 요청할 수 있다. 상태·이력·이미지는 함께 커밋/롤백되며 보상은 부모 승인 때만 지급한다.",
+        security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+    ApiResponse<MissionResponse> uploadCompletionImage(@Parameter(hidden = true) Long userId, Long id,
+        MissionCompletionUploadRequest request, MultipartFile file);
 
     @Operation(summary = "완료 인증 승인·반려",
         description = "같은 가족의 부모가 VERIFICATION_REQUESTED를 승인하면 COMPLETED가 되고 자녀에게 포인트를 지급하며, 반려하면 REJECTED가 된다. "

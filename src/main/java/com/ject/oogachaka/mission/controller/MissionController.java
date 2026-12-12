@@ -3,6 +3,7 @@ package com.ject.oogachaka.mission.controller;
 import com.ject.oogachaka.global.response.ApiResponse;
 import com.ject.oogachaka.global.response.code.SuccessCode;
 import com.ject.oogachaka.mission.dto.MissionCompletionRequest;
+import com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest;
 import com.ject.oogachaka.mission.dto.MissionCreateRequest;
 import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
 import com.ject.oogachaka.mission.dto.MissionDetailResponse;
@@ -15,6 +16,7 @@ import jakarta.validation.Valid;
 import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -22,7 +24,9 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/v1/missions")
@@ -53,6 +57,12 @@ public class MissionController implements MissionControllerDocs {
     public ApiResponse<MissionResponse> requestCompletion(@AuthenticationPrincipal Long userId, @PathVariable Long id,
         @Valid @RequestBody MissionCompletionRequest request) {
         return ApiResponse.success(missionService.requestCompletion(userId, id, request));
+    }
+
+    @PostMapping(value = "/{id}/completion-requests", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<MissionResponse> uploadCompletionImage(@AuthenticationPrincipal Long userId, @PathVariable Long id,
+        @Valid @RequestPart("request") MissionCompletionUploadRequest request, @RequestPart("file") MultipartFile file) {
+        return ApiResponse.success(missionService.requestCompletion(userId, id, request, file));
     }
 
     @PostMapping("/{id}/completion-decision")

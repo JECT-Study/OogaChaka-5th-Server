@@ -6,12 +6,15 @@ import com.ject.oogachaka.user.dto.UserProfileUpdateRequest;
 import com.ject.oogachaka.user.service.UserProfileService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.multipart.MultipartFile;
 
 @RestController
 @RequestMapping("/api/v1/users")
@@ -30,5 +33,14 @@ public class UserController implements UserControllerDocs {
         @AuthenticationPrincipal Long userId, @Valid @RequestBody UserProfileUpdateRequest request
     ) {
         return ApiResponse.success(userProfileService.updateMyProfile(userId, request));
+    }
+
+    @PatchMapping(value = "/me", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ApiResponse<UserProfileResponse> uploadMyProfileImage(
+        @AuthenticationPrincipal Long userId,
+        @Valid @RequestPart("request") UserProfileUpdateRequest request,
+        @RequestPart("file") MultipartFile file
+    ) {
+        return ApiResponse.success(userProfileService.updateMyProfile(userId, request, file));
     }
 }
