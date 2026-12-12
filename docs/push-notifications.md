@@ -3,6 +3,61 @@
 앱이 FCM 토큰을 서버에 등록하면 서버가 FCM으로 미션 이벤트와 마감 알림을 보낸다.
 알림 이력은 저장하지 않는다.
 
+## 계정 전체 푸시 수신 설정
+
+부모·자녀 모두 로그인한 **본인 계정 하나**의 설정을 조회·변경한다. 사용자 ID를 요청으로 받지 않는다.
+이 설정은 해당 계정의 모든 기기에 적용되며 토큰 등록·해제, 기기 수, OS 알림 권한과 독립적이다.
+마케팅·약관 동의로 사용하지 않는다. 끄더라도 토큰은 삭제하지 않으므로 다시 켜면 기존 기기로 발송한다.
+
+```http
+GET /api/v1/users/me/push-preference
+Authorization: Bearer <access-token>
+```
+
+```json
+{"code":"SUCCESS","message":"요청이 성공했습니다.","data":{"enabled":true}}
+```
+
+```http
+PUT /api/v1/users/me/push-preference
+Authorization: Bearer <access-token>
+Content-Type: application/json
+
+{"enabled":false}
+```
+
+성공 시 HTTP 200과 같은 응답 구조의 `data.enabled`에 저장한 값을 반환한다. `enabled`는 필수이며
+같은 값으로 반복 요청해도 성공한다. 부모가 자녀의 계정 설정을 대신 바꾸는 API는 제공하지 않는다.
+
+| 실패 조건 | HTTP | code |
+| --- | --- | --- |
+| 인증 헤더 없음 | 401 | `UNAUTHORIZED` |
+| 잘못된 JWT·refresh 토큰 사용 | 401 | `AUTH_TOKEN_INVALID` |
+| 만료된 access 토큰 | 401 | `AUTH_TOKEN_EXPIRED` |
+| `enabled` 생략·null, 해석 불가능한 값, 잘못된 JSON·빈 본문 | 400 | `INVALID_REQUEST` |
+| 인증된 사용자 ID에 해당하는 계정 없음 | 404 | `USER_NOT_FOUND` |
+
+기본값을 별도로 정한 제품 근거는 저장소에서 찾지 못했다. 종전에는 등록 토큰이 있는 모든 사용자에게
+발송했으므로 그 동작을 보존하도록 **기존·신규 사용자 모두 `true`**를 사용한다. 사용자 생성 경로
+`User.create`·`User.createChild`와 DB 기본값이 같으며, V10이 기존 사용자도 `true`로 채운다.
+설정은 `users.push_enabled`에 영속화되며 앱 재시작이나 토큰 재등록으로 초기화되지 않는다.
+사용자 엔티티는 변경한 컬럼만 갱신해 다른 사용자 정보 변경과 수신 설정 변경이 서로의 값을 덮어쓰지 않게 한다.
+
+현재 미션 발송 경로는 `MissionService.recordAndPublishEvent` → `MissionEvent`
+→ `MissionPushListener.onMissionEvent`(커밋 후 `pushExecutor` 비동기)
+→ `PushService.sendToUsers` → `PushSender` → FCM이다. 등록 요청·재요청과 완료 인증·재도전은
+같은 가족 부모 전원에게, 생성·등록 승인/반려·완료 승인/반려는 담당 자녀에게 보낸다.
+`MissionDeadlinePushScheduler.sendDeadlineReminders`도 같은 `PushService`를 거쳐 담당 자녀에게 보낸다.
+최신 dev의 수신자 선택과 알림 이름·문구를 유지한다. 공통 서비스는 기기를 조회한 후 **전송기 호출 직전 기기 소유자의 설정을 조회**한다.
+이벤트 발행 시점의 설정이나 액터의 설정을 사용하지 않는다. 비활성 수신자만 있으면 전송기 호출은 0회다.
+기존 비동기 리스너는 외부 읽기 트랜잭션을 공유하지 않으므로 기본 읽기 전용 트랜잭션에서 설정을 조회한다.
+이미 전송기로 넘긴 요청을 회수하지는 않는다. 새 발송 경로도 `PushService.sendToUsers`를 사용한다.
+
+`V10__add_user_push_preference.sql`은 미션·프로필과 빌드 복구(#22·#23·#25)가 병합된 dev의 V9 다음에 배포한다. V7 → V8 → V9 → V10 순서를
+지키며 기존 마이그레이션과 체크섬을 유지한다. 현재 브랜치는 dev의 V1~V9를 포함하므로 빈 DB도 이 순서로 전진한다.
+V7·V8·V9가 없는 이전 분리본에서 V10을 먼저 적용한 DB에 선행 마이그레이션이 나중에 자동으로 안전하게 적용된다고
+가정하지 않는다. 이전 푸시 V6.1·V9가 적용된 시험 DB나 공유 DB는 이 브랜치로 재사용하거나 repair·초기화하지 않는다.
+
 ## 디바이스 등록·해제 API
 
 로그인 직후, 앱 시작, FCM 토큰 갱신 때마다 등록을 보낸다. 같은 토큰을 다시 보내도 행이 늘지 않고,
