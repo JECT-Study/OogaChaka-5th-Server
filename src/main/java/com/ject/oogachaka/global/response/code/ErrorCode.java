@@ -33,7 +33,39 @@ public enum ErrorCode {
 
     FAMILY_ALREADY_JOINED(HttpStatus.CONFLICT, "FAMILY_ALREADY_JOINED", "이미 가족에 속한 사용자입니다."),
     FAMILY_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_NOT_FOUND", "속한 가족이 없습니다."),
-    FAMILY_INVITE_CODE_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_INVITE_CODE_NOT_FOUND", "유효하지 않은 초대코드입니다.");
+
+    FAMILY_INVITE_CODE_NOT_FOUND(HttpStatus.NOT_FOUND, "FAMILY_INVITE_CODE_NOT_FOUND", "유효하지 않은 초대코드입니다."),
+
+    MISSION_NOT_FOUND(HttpStatus.NOT_FOUND, "MISSION_NOT_FOUND", "존재하지 않는 미션입니다."),
+    MISSION_INVALID_STATUS(HttpStatus.CONFLICT, "MISSION_INVALID_STATUS", "현재 미션 상태에서는 할 수 없는 요청입니다.");
+  
+    INVALID_QUERY_PARAMETER(HttpStatus.BAD_REQUEST, "INVALID_QUERY_PARAMETER", "요청 조건이 올바르지 않습니다."),
+    INSUFFICIENT_POINTS(HttpStatus.CONFLICT, "INSUFFICIENT_POINTS", "포인트가 부족합니다."),
+    POINT_OVERFLOW(HttpStatus.CONFLICT, "POINT_OVERFLOW", "포인트가 저장 범위를 초과했습니다."),
+    PRICE_CHANGED(HttpStatus.CONFLICT, "PRICE_CHANGED", "상품 가격이 변경되었습니다."),
+    ITEM_NOT_FOR_SALE(HttpStatus.CONFLICT, "ITEM_NOT_FOR_SALE", "판매 중이 아닌 상품입니다."),
+    IDEMPOTENCY_KEY_CONFLICT(HttpStatus.CONFLICT, "IDEMPOTENCY_KEY_CONFLICT", "같은 멱등 키를 다른 요청에 사용할 수 없습니다."),
+
+    INVALID_CHARACTER_NAME(HttpStatus.BAD_REQUEST, "INVALID_CHARACTER_NAME", "캐릭터 이름이 올바르지 않습니다."),
+    CHARACTER_ALREADY_EXISTS(HttpStatus.CONFLICT, "CHARACTER_ALREADY_EXISTS", "이미 캐릭터가 있습니다."),
+    CHARACTER_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_NOT_FOUND", "캐릭터가 없습니다."),
+    INVALID_EQUIPMENT_REQUEST(HttpStatus.BAD_REQUEST, "INVALID_EQUIPMENT_REQUEST", "장착 요청이 올바르지 않습니다."),
+    CHARACTER_OR_INVENTORY_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_OR_INVENTORY_NOT_FOUND", "캐릭터 또는 보유 소품을 찾을 수 없습니다."),
+    EQUIP_SLOT_MISMATCH(HttpStatus.CONFLICT, "EQUIP_SLOT_MISMATCH", "소품의 장착 부위와 요청한 슬롯이 다릅니다."),
+    CHARACTER_OR_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_OR_ITEM_NOT_FOUND", "캐릭터 또는 소품을 찾을 수 없습니다."),
+    ITEM_ALREADY_OWNED(HttpStatus.CONFLICT, "ITEM_ALREADY_OWNED", "이미 보유한 소품입니다."),
+
+    INVALID_PRODUCT_REQUEST(HttpStatus.BAD_REQUEST, "INVALID_PRODUCT_REQUEST", "상품 정보가 올바르지 않습니다."),
+    INVALID_IMAGE(HttpStatus.BAD_REQUEST, "INVALID_IMAGE", "이미지 파일이 올바르지 않습니다."),
+    IMAGE_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "IMAGE_TOO_LARGE", "이미지가 너무 큽니다."),
+    INVALID_ITEM_ID(HttpStatus.BAD_REQUEST, "INVALID_ITEM_ID", "상품 ID가 올바르지 않습니다."),
+    INVALID_PURCHASE_REQUEST(HttpStatus.BAD_REQUEST, "INVALID_PURCHASE_REQUEST", "구매 요청이 올바르지 않습니다."),
+    INVALID_ORDER_ID(HttpStatus.BAD_REQUEST, "INVALID_ORDER_ID", "주문 ID가 올바르지 않습니다."),
+    MARKET_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "MARKET_ITEM_NOT_FOUND", "상품을 찾을 수 없습니다."),
+    MARKET_ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "MARKET_ORDER_NOT_FOUND", "구매 이력을 찾을 수 없습니다."),
+    MARKET_ITEM_ALREADY_PURCHASED(HttpStatus.CONFLICT, "MARKET_ITEM_ALREADY_PURCHASED", "이미 구매한 상품입니다."),
+    MAX_ITEMS_EXCEEDED(HttpStatus.CONFLICT, "MAX_ITEMS_EXCEEDED", "판매 중인 상품은 12개까지 등록할 수 있습니다."),
+    ORDER_NOT_FULFILLABLE(HttpStatus.CONFLICT, "ORDER_NOT_FULFILLABLE", "지급 완료로 바꿀 수 없는 주문입니다.");
 
     private final HttpStatus httpStatus;
     private final String code;

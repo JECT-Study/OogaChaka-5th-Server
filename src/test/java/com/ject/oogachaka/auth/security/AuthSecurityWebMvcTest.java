@@ -41,6 +41,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -48,7 +49,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /** 실제 MVC·Security 설정으로 API의 공개 범위, 인증 응답과 CORS를 검증한다. JWT 검증과 업무 서비스는 목 객체로 대체한다. */
 @WebMvcTest(controllers = {AuthController.class, FamilyController.class, HealthController.class, AuthSecurityWebMvcTest.ProbeController.class},
-    properties = {"app.cors.allowed-origins=https://app.example"})
+    properties = "app.cors.allowed-origins=http://localhost:5173,capacitor://localhost,http://localhost,https://localhost,https://configured.example")
+@ActiveProfiles("dev")
 @Import({SecurityConfig.class, JsonSecurityHandler.class, GlobalExceptionHandler.class,
     AuthSecurityWebMvcTest.PropertiesConfig.class, AuthController.class, FamilyController.class, HealthController.class,
     AuthSecurityWebMvcTest.ProbeController.class})
@@ -76,8 +78,14 @@ class AuthSecurityWebMvcTest {
     // 로그아웃과 일반 보호 API는 같은 조건에서 UNAUTHORIZED(401)를 반환해야 한다.
     @Test
     void authorizeAndRefreshArePublicButLogoutAndOtherApiRequireAuthentication() throws Exception {
-        when(socialLogin.authorize(AuthProvider.GOOGLE)).thenReturn(new AuthorizationResponse("https://provider.example", "s".repeat(43)));
-        mvc.perform(get("/api/v1/auth/google/authorize")).andExpect(status().isOk()).andExpect(jsonPath("$.code").value("SUCCESS"));
+        when(socialLogin.authorize(AuthProvider.GOOGLE, "https://oogachaka.app")).thenReturn(new AuthorizationResponse("https://provider.example", "s".repeat(43)));
+        mvc.perform(get("/api/v1/auth/google/authorize").header("Origin", "https://oogachaka.app"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("SUCCESS"))
+            .andExpect(jsonPath("$.data.authorizationUrl").value("https://provider.example"))
+            .andExpect(header().string("Access-Control-Allow-Origin", "https://oogachaka.app"))
+            .andExpect(header().string("Access-Control-Allow-Credentials", "true"))
+            .andExpect(header().doesNotExist("Location"))
+            .andExpect(header().doesNotExist("Set-Cookie"));
         when(tokens.refresh("TEST_ONLY_REFRESH")).thenReturn(new TokenResponse("Bearer", "TEST_ONLY_ACCESS", "TEST_ONLY_NEW", 1800, 1209600));
         mvc.perform(post("/api/v1/auth/social-login").contentType("application/json")
                 .content("{\"provider\":\"GOOGLE\",\"code\":\"TEST_ONLY_CODE\",\"state\":\"" + "s".repeat(43) + "\"}"))
@@ -95,7 +103,7 @@ class AuthSecurityWebMvcTest {
     @ValueSource(strings = {"Bearer TEST_ONLY_EXPIRED", "malformed-header"})
     void publicAuthenticationApisIgnoreAccessHeaders(String authorization) throws Exception {
         when(jwt.validate("TEST_ONLY_EXPIRED", TokenType.ACCESS)).thenThrow(new BusinessException(ErrorCode.AUTH_TOKEN_EXPIRED));
-        when(socialLogin.authorize(AuthProvider.GOOGLE)).thenReturn(new AuthorizationResponse("https://provider.example", "s".repeat(43)));
+        when(socialLogin.authorize(AuthProvider.GOOGLE, null)).thenReturn(new AuthorizationResponse("https://provider.example", "s".repeat(43)));
         when(tokens.refresh("TEST_ONLY_REFRESH")).thenReturn(new TokenResponse("Bearer", "TEST_ONLY_ACCESS", "TEST_ONLY_NEW", 1800, 1209600));
 
         mvc.perform(get("/api/v1/auth/google/authorize").header("Authorization", authorization))
@@ -115,8 +123,13 @@ class AuthSecurityWebMvcTest {
     void longPrincipalAndDeniedResponseFollowContract() throws Exception {
         when(jwt.validate("TEST_ONLY_ACCESS", TokenType.ACCESS)).thenReturn(new JwtClaims(42L,
             "TEST_ONLY_JTI", TokenType.ACCESS, Instant.now(), Instant.now().plusSeconds(1800)));
-        mvc.perform(get("/api/test/principal").header("Authorization", "Bearer TEST_ONLY_ACCESS"))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(42));
+        mvc.perform(get("/api/test/principal").header("Authorization", "Bearer TEST_ONLY_ACCESS")
+                .header("Origin", "https://oogachaka.app"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data").value(42))
+            .andExpect(header().string("Access-Control-Allow-Origin", "https://oogachaka.app"))
+            .andExpect(header().string("Access-Control-Allow-Credentials", "true"))
+            .andExpect(header().doesNotExist("Location"))
+            .andExpect(header().doesNotExist("Set-Cookie"));
         mvc.perform(post("/api/v1/auth/logout").header("Authorization", "Bearer TEST_ONLY_ACCESS")
                 .contentType("application/json").content("{\"refreshToken\":\"TEST_ONLY_REFRESH\"}"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.code").value("SUCCESS"));
@@ -125,12 +138,78 @@ class AuthSecurityWebMvcTest {
             .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
     }
 
+    // 공식 웹이 빠진 명시적 목록에서도 공식 웹만 credentials를 허용하고 기존 로컬·Capacitor·설정 출처 정책은 유지한다.
+    @ParameterizedTest
+    @ValueSource(strings = {"https://oogachaka.app", "http://localhost:5173", "capacitor://localhost", "http://localhost", "https://localhost", "https://configured.example"})
+    void allowedCorsPreflightDoesNotNeedJwt(String origin) throws Exception {
+        mvc.perform(options("/api/v1/auth/logout").header("Origin", origin)
+                .with(request -> {
+                    request.setServerName("backend.example");
+                    return request;
+                })
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,content-type,accept"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Access-Control-Allow-Origin", origin))
+            .andExpect(header().string("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS"))
+            .andExpect(header().string("Access-Control-Allow-Headers", "authorization, content-type, accept"))
+            .andExpect(header().string("Access-Control-Max-Age", "3600"))
+            .andExpect("https://oogachaka.app".equals(origin)
+                ? header().string("Access-Control-Allow-Credentials", "true")
+                : header().doesNotExist("Access-Control-Allow-Credentials"));
+        verifyNoInteractions(jwt, socialLogin, tokens);
+    }
+
+    // 허용 출처여도 보호 API의 인증은 생략하지 않고 기존 401 JSON을 CORS 헤더와 함께 반환한다.
+    @Test
+    void allowedOriginStillRequiresAuthentication() throws Exception {
+        mvc.perform(get("/api/test/principal").header("Origin", "https://oogachaka.app"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.code").value("UNAUTHORIZED"))
+            .andExpect(header().string("Access-Control-Allow-Origin", "https://oogachaka.app"))
+            .andExpect(header().string("Access-Control-Allow-Credentials", "true"))
+            .andExpect(header().doesNotExist("Location"));
+    }
+
+    // HTTP·다른 포트·하위 도메인·유사 접미사는 등록한 HTTPS origin과 다르므로 사전 요청과 실제 API를 거절한다.
+    @ParameterizedTest
+    @ValueSource(strings = {"http://oogachaka.app", "https://oogachaka.app:444", "https://test.oogachaka.app", "https://oogachaka.app.evil.example"})
+    void unregisteredOriginsCannotAccessApi(String origin) throws Exception {
+        mvc.perform(options("/api/v1/auth/social-login").header("Origin", origin)
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "content-type"))
+            .andExpect(status().isForbidden())
+            .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+        mvc.perform(get("/api/v1/auth/google/authorize").header("Origin", origin))
+            .andExpect(status().isForbidden())
+            .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+        verifyNoInteractions(jwt, socialLogin);
+    }
+
+    // 웹 origin 추가가 기존 메서드·헤더 허용 범위를 넓히지 않아야 한다.
+    // 구매 재시도 헤더를 포함한 사전 요청도 허용 출처에서는 JWT 없이 통과해야 한다.
+    @Test
+    void idempotencyKeyPreflightIsAllowed() throws Exception {
+        mvc.perform(options("/api/v1/market/items/1/purchases").header("Origin", "https://app.example")
+                .header("Access-Control-Request-Method", "POST")
+                .header("Access-Control-Request-Headers", "authorization,content-type,idempotency-key"))
+            .andExpect(status().isOk())
+            .andExpect(header().string("Access-Control-Allow-Origin", "https://app.example"))
+            .andExpect(header().string("Access-Control-Allow-Headers",
+                org.hamcrest.Matchers.containsStringIgnoringCase("Idempotency-Key")));
+    }
+
     // 허용된 웹 출처의 로그아웃 사전 요청은 JWT 없이 성공하고 해당 출처를 CORS 응답 헤더에 포함해야 한다.
     @Test
-    void allowedCorsPreflightDoesNotNeedJwt() throws Exception {
-        mvc.perform(options("/api/v1/auth/logout").header("Origin", "https://app.example")
-                .header("Access-Control-Request-Method", "POST").header("Access-Control-Request-Headers", "authorization,content-type"))
-            .andExpect(status().isOk()).andExpect(header().string("Access-Control-Allow-Origin", "https://app.example"));
+    void unsupportedPreflightMethodAndHeaderRemainRejected() throws Exception {
+        mvc.perform(options("/api/v1/auth/social-login").header("Origin", "https://oogachaka.app")
+                .header("Access-Control-Request-Method", "TRACE"))
+            .andExpect(status().isForbidden())
+            .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+        mvc.perform(options("/api/v1/auth/social-login").header("Origin", "https://oogachaka.app")
+                .header("Access-Control-Request-Method", "POST").header("Access-Control-Request-Headers", "x-custom-header"))
+            .andExpect(status().isForbidden())
+            .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
     }
 
     // 헤더가 없거나 만료된 access가 있어도 자녀 입장은 JWT 검증 없이 성공한다.

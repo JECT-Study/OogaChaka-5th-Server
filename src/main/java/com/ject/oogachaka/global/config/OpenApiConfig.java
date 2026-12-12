@@ -9,7 +9,7 @@ import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-@Configuration(proxyBeanMethods = false)
+@Configuration
 public class OpenApiConfig {
 
     // 보호 API 문서에 붙이는 @SecurityRequirement(name = "bearer")가 이 이름을 가리킨다.

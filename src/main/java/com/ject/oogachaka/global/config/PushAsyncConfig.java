@@ -6,7 +6,7 @@ import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
 @EnableAsync
-@Configuration(proxyBeanMethods = false)
+@Configuration
 public class PushAsyncConfig {
 
     // 푸시 전송 전용 스레드. 종료 시 보내던 푸시는 최대 30초 기다린다.

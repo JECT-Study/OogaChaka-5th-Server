@@ -129,14 +129,17 @@ Content-Type: application/json
 
 Redis **6.2 이상**이 필요하다(GETDEL). 키는 `AuthRedisKeys`에서 관리한다.
 
-- `oogachaka:auth:state:<state>` → `<제공자>:<PKCE verifier>`(네이버는 verifier가 빈 값); 기본 TTL 5분. 발급 때와 다른 제공자로 로그인하면 거부한다.
+- `oogachaka:auth:state:<state>` → `<제공자>:<PKCE verifier>:<선택한 redirect URI>`(네이버는 verifier가 빈 값); 기본 TTL 5분. 발급 때와 다른 제공자로 로그인하면 거부한다.
 - `oogachaka:auth:refresh:<userId>:<jti>` → userId; TTL은 refresh 수명(기본 14일).
 
 ## 제공자 콘솔 설정
 
 redirect URI는 서버 API가 아니라 프런트 콜백 주소이며, 콘솔 등록값과 글자 하나까지 일치해야 한다.
+공식 웹 origin의 Google·Kakao는 고정 HTTPS 콜백을 사용하고 기존 클라이언트는 아래 설정 경로를 사용한다.
+authorize 시 선택한 주소는 일회용 state에 보관하므로 token 교환 요청의 origin이나 설정 변경으로 바뀌지 않는다.
+정확한 주소와 프론트 절차는 [테스트 웹 연결](frontend-test-connection.md)을 참고한다.
 client-id는 `application.properties`에 평문으로, client secret은 Jasypt `ENC(...)`로 적는다.
-client-id를 비워 둔 제공자는 사용하지 않는 것으로 본다. redirect URI만 환경변수로 바꿀 수 있다.
+client-id를 비워 둔 제공자는 사용하지 않는 것으로 본다. 기존 클라이언트의 redirect URI는 환경변수로 바꿀 수 있다.
 
 - **구글**: OAuth client를 웹 애플리케이션으로 만들고 승인된 리디렉션 URI에 `GOOGLE_REDIRECT_URI` 값을 등록한다.
 - **카카오**: Redirect URI에 `KAKAO_REDIRECT_URI` 값을 등록한다. client-id에는 REST API 키를 쓴다.
