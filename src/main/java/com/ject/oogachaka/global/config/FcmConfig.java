@@ -16,7 +16,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /** app.fcm.enabled=false이면 Firebase 키 없이도 앱이 뜨도록 로그만 남기는 전송기를 쓴다. */
-@Configuration(proxyBeanMethods = false)
+@Configuration
 public class FcmConfig {
 
     // devtools 재시작 때 같은 이름의 FirebaseApp이 남지 않도록 종료 시 삭제한다.

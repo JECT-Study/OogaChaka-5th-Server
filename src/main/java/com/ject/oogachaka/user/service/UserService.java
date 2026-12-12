@@ -4,8 +4,6 @@ import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.repository.UserRepository;
-import jakarta.persistence.EntityManager;
-import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -34,6 +32,12 @@ public class UserService {
 
     public User getUser(Long userId) {
         return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
+    }
+
+    // 같은 자녀의 미션이 동시에 승인돼도 포인트가 덮어써지지 않도록 DB에서 더한다.
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void addPoint(Long userId, long amount) {
+        userRepository.addPoint(userId, amount);
     }
 
     public List<User> listUsers(Collection<Long> userIds) {

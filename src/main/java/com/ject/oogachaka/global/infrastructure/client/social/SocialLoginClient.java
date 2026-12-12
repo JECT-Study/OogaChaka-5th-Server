@@ -2,6 +2,7 @@ package com.ject.oogachaka.global.infrastructure.client.social;
 
 import com.ject.oogachaka.auth.enums.AuthProvider;
 import com.ject.oogachaka.global.config.OAuthProperties;
+import java.net.URI;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
@@ -21,14 +22,14 @@ public class SocialLoginClient {
         return provider != AuthProvider.NAVER;
     }
 
-    public SocialUserInfo getUserInfo(AuthProvider provider, String code, String state, String verifier) {
+    public SocialUserInfo getUserInfo(AuthProvider provider, String code, String state, String verifier, URI redirectUri) {
         OAuthProperties.Provider settings = properties.getProvider(provider);
 
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("grant_type", "authorization_code");
         form.add("client_id", settings.getClientId());
         form.add("code", code);
-        form.add("redirect_uri", settings.getRedirectUri().toString());
+        form.add("redirect_uri", redirectUri.toString());
         // 카카오는 콘솔에서 client secret을 끈 경우 빈 값이다.
         if (settings.getClientSecret() != null && !settings.getClientSecret().isBlank()) {
             form.add("client_secret", settings.getClientSecret());

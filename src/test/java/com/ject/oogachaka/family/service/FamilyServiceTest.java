@@ -64,23 +64,6 @@ class FamilyServiceTest {
     @InjectMocks
     private FamilyService service;
 
-    // 구성원과 같은 가족의 PARENT 구성원을 찾아 그 사용자 ID를 돌려준다.
-    @Test
-    void 같은_가족의_부모_사용자_ID를_찾는다() {
-        when(familyMemberRepository.findByUserId(3L)).thenReturn(Optional.of(member(20L, 5L, 3L, FamilyRole.CHILD)));
-        when(familyMemberRepository.findAllByFamilyIdAndFamilyRole(5L, FamilyRole.PARENT))
-            .thenReturn(List.of(member(21L, 5L, 1L, FamilyRole.PARENT), member(22L, 5L, 2L, FamilyRole.PARENT)));
-
-        assertThat(service.listParentUserIds(3L)).containsExactly(1L, 2L);
-    }
-
-    // 사용자의 직접 구성원 링크가 없으면 부모 수신자 목록이 비어 있다.
-    @Test
-    void 가족이_없으면_빈_목록이다() {
-        when(familyMemberRepository.findByUserId(3L)).thenReturn(Optional.empty());
-        assertThat(service.listParentUserIds(3L)).isEmpty();
-    }
-
     // 이미 구성원이 있는 사용자가 가족 생성을 요청하면 FAMILY_ALREADY_JOINED로 거절한다.
     @Test
     void 이미_가족에_속하면_생성하지_않는다() {

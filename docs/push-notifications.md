@@ -1,6 +1,6 @@
 # 푸시 알림
 
-앱이 FCM 토큰을 서버에 등록하고, 미션 이벤트가 생기면 서버가 FCM으로 휴대폰 알림을 보낸다.
+앱이 FCM 토큰을 서버에 등록하면 서버가 FCM으로 미션 이벤트와 마감 알림을 보낸다.
 알림 이력은 저장하지 않는다.
 
 ## 디바이스 등록·해제 API
@@ -29,28 +29,36 @@ Authorization: Bearer <access-token>
 
 ## 보내는 알림
 
-| 알림 | 받는 사람 | 발행 시점 | data |
-| --- | --- | --- | --- |
-| 미션 완료 인증 요청 | 같은 가족의 부모 전원 | 자녀가 완료 인증을 요청 | `type=MISSION_COMPLETION_REQUESTED`, `missionId` |
+| 알림 | 제목 | 본문 | 받는 사람 | 발행 시점 | data type |
+| --- | --- | --- | --- | --- | --- |
+| 미션 등록 요청 | 우가차차 | `{자녀닉네임}님이 '{미션명}' 미션을 요청했어요. 내용을 확인해주세요.` | 담당 자녀와 같은 가족의 부모 전원 | 자녀가 등록 요청·재요청 | `MISSION_REGISTRATION_REQUESTED` |
+| 미션 완료 인증 요청 | 우가차차 | `{자녀닉네임}님이 '{미션명}' 완료 인증을 보냈어요. 확인해주세요.` | 담당 자녀와 같은 가족의 부모 전원 | 자녀가 완료 인증·재도전 | `MISSION_COMPLETION_REQUESTED` |
+| 미션 생성 | 피엠핑 | `왔어요~ 왔어! 새로운 미션이 왔어요~~` | 담당 자녀 | 부모가 미션 생성 | `MISSION_CREATED` |
+| 미션 등록 승인 | 피엠핑 | `수락 성공!! 내가 제안한 '{미션명}' 미션 부모님이 승인하셨어용! 바로 고고!` | 담당 자녀 | 부모가 등록 요청 승인 | `MISSION_REGISTRATION_APPROVED` |
+| 미션 등록 반려 | 피엠핑 | `아쉽지만 ㅠㅠ 수락 실패… 이유를 보러 가볼까요?` | 담당 자녀 | 부모가 등록 요청 반려 | `MISSION_REGISTRATION_REJECTED` |
+| 미션 완료 승인 | 피엠핑 | `미션 완료! 성공~~ 정말 대단해!!!! ` | 담당 자녀 | 부모가 완료 인증 승인 | `MISSION_COMPLETION_APPROVED` |
+| 미션 완료 반려 | 피엠핑 | `아쉽게 미션 실패ㅠㅠ… 다시 한번 더 도전하러 가볼까요???` | 담당 자녀 | 부모가 완료 인증 반려 | `MISSION_COMPLETION_REJECTED` |
+| 마감 5시간 전 | 피엠핑 | 무작위로 하나 선택<br>`미션 시간이 얼마 안 남았는데 잊은건 아니지..? ㅠㅠㅠㅠ`<br>`미션 시간 얼마 안 남았어요. 당장 달려가볼깡?` | 종료일이 오늘이고 `TODO`·`REJECTED`인 미션의 담당 자녀 | 매일 19:00(Asia/Seoul) 스케줄러 | `MISSION_DEADLINE_APPROACHING` |
 
-앱은 알림을 누르면 `data.type`과 `missionId`로 화면을 연다.
+앱은 알림을 누르면 `data.type`과 문자열 `data.missionId`로 화면을 연다.
+
+자녀가 상품을 구매했을 때 부모에게 보내는 알림은 보상 마켓(5-32) 범위로 아직 미구현이다. 문구는 `{자녀명}님이 '{상품명}'을 구매했어요. 상품을 전달한 뒤 지급 완료를 눌러주세요.`이다.
 
 ### 미션 서비스 연결 방법
 
-미션 서비스가 완료 요청을 저장하는 트랜잭션 안에서 이벤트를 발행한다. 커밋된 뒤에만 푸시가 나가고,
-롤백되면 나가지 않는다. 전송은 별도 스레드(`pushExecutor`)에서 해 요청 응답을 늦추지 않는다.
+미션 서비스는 상태를 바꿀 때마다 같은 트랜잭션 안에서 이력을 남기고 `MissionEvent` 하나를 발행한다.
+이벤트의 `action`(`MissionActionType`)으로 어떤 변경인지 구분한다.
 
-```java
-eventPublisher.publishEvent(new MissionCompletionRequestedEvent(mission.getId(), childUserId, mission.getTitle()));
-```
+`MissionPushListener.onMissionEvent`는 커밋된 이벤트만 받아 `pushExecutor`에서 전송한다.
+`action`별로 누구에게 어떤 알림을 보낼지는 이 메서드의 `switch` 한 곳에 모여 있다.
 
 ### 새 알림 추가 방법
 
-1. `mission/event`에 이벤트 record를 만든다.
-2. `PushNotification`에 문구를 만드는 정적 메서드를 추가하고, `NotificationType`에 값을 추가한다.
-3. `MissionPushListener`에 이벤트를 받는 메서드를 추가하고, 받는 사람의 user ID를 구해 `PushService.sendToUsers(userIds, notification)`를 호출한다.
-   - 부모 → 자녀(예: 승인·반려)는 이벤트에 담긴 자녀 ID를 그대로 넘기면 된다.
-   - 자녀 → 부모는 `FamilyService.listParentUserIds(자녀의 familyMemberId)`로 부모를 찾는다.
+1. `PushNotification`에 문구를 만드는 정적 메서드를 추가하고, `NotificationType`에 값을 추가한다.
+2. 미션 상태 변경에 따른 알림이면 `MissionPushListener.onMissionEvent`의 `switch`에 `action`을 하나 추가한다.
+   - 자녀에게 보내면 `sendToChild`, 부모에게 보내면 `sendToParents`를 쓴다.
+3. 미션 밖의 알림이면 받는 사람의 user ID를 구해 `PushService.sendToUsers(userIds, notification)`를 호출한다.
+   가족 구성원은 `FamilyService.listUserIds(familyId, 역할)`로 찾는다.
 
 ## 실패 처리
 
