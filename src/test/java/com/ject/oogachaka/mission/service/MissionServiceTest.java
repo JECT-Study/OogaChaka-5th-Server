@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -18,7 +19,9 @@ import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.global.config.TimeConfig;
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
+import com.ject.oogachaka.global.image.service.ImageService;
 import com.ject.oogachaka.mission.dto.MissionCompletionRequest;
+import com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest;
 import com.ject.oogachaka.mission.dto.MissionCreateRequest;
 import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
 import com.ject.oogachaka.mission.dto.MissionDetailResponse;
@@ -56,6 +59,7 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * 미션 권한, 상태 변경에 수반되는 이력·보상·이벤트와 가족별 조회를 검증한다.
@@ -87,13 +91,15 @@ class MissionServiceTest {
     private UserService userService;
     @Mock
     private ApplicationEventPublisher events;
+    @Mock
+    private ImageService imageService;
 
     private MissionService service;
 
     @BeforeEach
     void setUp() {
         service = new MissionService(missionRepository, historyRepository, userService, familyService, events,
-            KST_DAY_START_CLOCK);
+            KST_DAY_START_CLOCK, imageService);
     }
 
     // 부모가 고른 같은 가족의 자녀에게 TODO로 배정하고 부모의 생성 이력과 이벤트를 남긴다.
@@ -102,7 +108,7 @@ class MissionServiceTest {
     @CsvSource({"2026-11-21T14:59:59Z, 2026-11-21", "2026-11-21T15:00:00Z, 2026-11-22"})
     void 부모가_만들면_한국_날짜로_고른_자녀에게_배정한다(Instant instant, LocalDate expectedStartDate) {
         service = new MissionService(missionRepository, historyRepository, userService, familyService, events,
-            Clock.fixed(instant, new TimeConfig().clock().getZone()));
+            Clock.fixed(instant, new TimeConfig().clock().getZone()), imageService);
         stubRequester(PARENT, FamilyRole.PARENT);
         when(familyService.listUserIds(FAMILY, FamilyRole.CHILD)).thenReturn(List.of(CHILD));
         stubMissionSave();
@@ -237,6 +243,23 @@ class MissionServiceTest {
         assertThat(service.requestCompletion(CHILD, MISSION, retry).status()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
         verifyHistory(CHILD, MissionActionType.COMPLETION_RETRIED, retry.message(), retry.imageUrl());
         verifyEvent(MissionActionType.COMPLETION_RETRIED, TITLE);
+    }
+
+    // 업로드 서비스가 돌려준 사진 ID는 공용 이력·이벤트 경로에서도 보존된다(파일 저장 자체는 목 객체).
+    @Test
+    void 파일_인증은_사진_ID와_완료_요청_이벤트를_함께_남긴다() {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        stubLockedMission(todoMission(MISSION));
+        MultipartFile file = mock(MultipartFile.class);
+        String imageId = "27d127da-e7a9-4f33-a285-e1975894fa03";
+        when(imageService.store(CHILD, file)).thenReturn(imageId);
+
+        service.requestCompletion(CHILD, MISSION, new MissionCompletionUploadRequest("완료했어요"), file);
+
+        var history = ArgumentCaptor.forClass(MissionHistory.class);
+        verify(historyRepository).save(history.capture());
+        assertThat(history.getValue().getImageId()).isEqualTo(imageId);
+        verifyEvent(MissionActionType.COMPLETION_REQUESTED, TITLE);
     }
 
     // 인증을 승인하면 자녀에게 보상을 지급하고, 완료된 미션에 다시 승인 요청이 들어와도 중복 지급하지 않는다.

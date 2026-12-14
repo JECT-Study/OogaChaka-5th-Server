@@ -11,6 +11,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.web.multipart.MultipartFile;
 
 /** FamilyController의 Swagger 문서. 컨트롤러가 이 인터페이스를 구현하면 springdoc이 여기 어노테이션을 읽는다. */
 @Tag(name = "가족", description = "가족 생성·조회, 자녀 입장과 초대코드 재발급")
@@ -21,6 +22,13 @@ public interface FamilyControllerDocs {
             + "이미 가족에 속하면 409 FAMILY_ALREADY_JOINED, 입력 검증에 실패하면 400 INVALID_REQUEST를 반환한다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<FamilyResponse> createFamily(@Parameter(hidden = true) Long userId, FamilyCreateRequest request);
+
+    @Operation(summary = "자녀 사진과 함께 가족 생성",
+        description = "multipart/form-data의 request(application/json: childNickname 필수)와 file(필수 PNG/JPEG, 1~5242880바이트)을 보낸다. "
+            + "가족 미소속 기존 사용자를 부모로 등록하고 새 자녀 ID에 사진을 연결한다. 기존 소속 사용자는 409다. URL과 파일 동시 지정은 400이다.",
+        security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+    ApiResponse<FamilyResponse> createFamilyWithImage(@Parameter(hidden = true) Long userId,
+        FamilyCreateRequest request, MultipartFile file);
 
     @Operation(summary = "내 가족 조회",
         description = "가입 순서대로 구성원을 반환한다. connected는 자녀가 초대코드로 입장했는지를 나타내며 부모는 항상 true다. "

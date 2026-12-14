@@ -4,8 +4,11 @@ import com.ject.oogachaka.family.entity.FamilyMember;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.global.exception.BusinessException;
+import com.ject.oogachaka.global.image.ImageUrls;
+import com.ject.oogachaka.global.image.service.ImageService;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.mission.dto.MissionCompletionRequest;
+import com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest;
 import com.ject.oogachaka.mission.dto.MissionCreateRequest;
 import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
 import com.ject.oogachaka.mission.dto.MissionDetailResponse;
@@ -36,6 +39,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @RequiredArgsConstructor
@@ -61,6 +65,7 @@ public class MissionService {
     private final FamilyService familyService;
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
+    private final ImageService imageService;
 
     // 마감 알림 대상. 종료일이 오늘이고 자녀가 아직 인증을 보내지 않은(TODO·REJECTED) 미션이다.
     public List<Mission> listMissionsDueToday() {
@@ -114,11 +119,24 @@ public class MissionService {
 
     @Transactional
     public MissionResponse requestCompletion(Long userId, Long missionId, MissionCompletionRequest request) {
+        return requestCompletion(userId, missionId, request.message(), request.imageUrl(), null);
+    }
+
+    @Transactional
+    public MissionResponse requestCompletion(Long userId, Long missionId, MissionCompletionUploadRequest request, MultipartFile file) {
+        return requestCompletion(userId, missionId, request.message(), null, file);
+    }
+
+    private MissionResponse requestCompletion(Long userId, Long missionId, String message, String imageUrl, MultipartFile file) {
         Mission mission = getMissionForAssignedChild(userId, missionId);
+        if (ImageUrls.isProtected(imageUrl)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
         MissionActionType action = mission.getStatus() == MissionStatus.REJECTED
             ? MissionActionType.COMPLETION_RETRIED : MissionActionType.COMPLETION_REQUESTED;
         mission.requestCompletion();
-        recordAndPublishEvent(mission, userId, action, request.message(), request.imageUrl());
+        String imageId = file == null ? null : imageService.store(userId, file);
+        recordAndPublishEvent(mission, MissionHistory.create(mission.getId(), userId, action, message, imageUrl, imageId));
         return MissionResponse.from(mission);
     }
 
@@ -218,26 +236,26 @@ public class MissionService {
 
     // 등록 재요청과 완료 인증은 미션을 맡은 자녀만 할 수 있다.
     private Mission getMissionForAssignedChild(Long userId, Long missionId) {
-        Mission mission = getFamilyMissionForUpdate(getFamilyId(userId), missionId);
-        if (!userId.equals(mission.getAssignedChildId())) {
+        FamilyMember member = familyService.getFamilyMemberByUserId(userId);
+        Mission mission = getFamilyMissionForUpdate(member.getFamilyId(), missionId);
+        if (member.getFamilyRole() != FamilyRole.CHILD || !userId.equals(mission.getAssignedChildId())) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
         return mission;
     }
 
     private void recordAndPublishEvent(Mission mission, Long actorId, MissionActionType action) {
-        recordAndPublishEvent(mission, actorId, action, null, null);
+        recordAndPublishEvent(mission, MissionHistory.create(mission.getId(), actorId, action, null, null));
     }
 
     private void recordAndPublishEvent(Mission mission, Long actorId, MissionActionType action, String reason) {
-        recordAndPublishEvent(mission, actorId, action, reason, null);
+        recordAndPublishEvent(mission, MissionHistory.create(mission.getId(), actorId, action, reason, null));
     }
 
     // 상태를 바꾼 행동을 이력으로 남기고, 커밋 뒤 푸시가 나가도록 이벤트를 발행한다.
-    private void recordAndPublishEvent(Mission mission, Long actorId, MissionActionType action,
-        String message, String imageUrl) {
-        missionHistoryRepository.save(MissionHistory.create(mission.getId(), actorId, action, message, imageUrl));
-        eventPublisher.publishEvent(MissionEvent.of(action, mission));
+    private void recordAndPublishEvent(Mission mission, MissionHistory history) {
+        missionHistoryRepository.save(history);
+        eventPublisher.publishEvent(MissionEvent.of(history.getActionType(), mission));
     }
 
     private List<MissionResponse> listMissionsWithActionHistory(Long familyId, Set<MissionActionType> actions,

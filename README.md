@@ -26,3 +26,5 @@ API 문서(Swagger)는 앱 실행 후 `/api/swagger-ui/index.html`에서 볼 수
 소셜 로그인·JWT 갱신/로그아웃과 제공자 콘솔 준비는 [인증 API 가이드](docs/auth-api.md)를 참고하세요.
 
 디바이스 등록 API, 알림 추가 방법과 Firebase·Capacitor 준비는 [푸시 알림 가이드](docs/push-notifications.md)를 참고하세요.
+
+프로필·자녀 생성·미션 인증샷의 파일 업로드와 인증된 이미지 조회는 [이미지 API 가이드](docs/image-upload-api.md)를 참고하세요.

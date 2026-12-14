@@ -12,6 +12,8 @@ import com.ject.oogachaka.family.repository.FamilyRepository;
 import com.ject.oogachaka.family.repository.InviteCodeStore;
 import com.ject.oogachaka.family.repository.InviteCodeStore.InviteCode;
 import com.ject.oogachaka.global.exception.BusinessException;
+import com.ject.oogachaka.global.image.ImageUrls;
+import com.ject.oogachaka.global.image.service.ImageService;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
@@ -28,6 +30,7 @@ import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
 @Service
 @RequiredArgsConstructor
@@ -38,6 +41,7 @@ public class FamilyService {
     private final UserService userService;
     private final FamilyRepository familyRepository;
     private final InviteCodeStore inviteCodeStore;
+    private final ImageService imageService;
 
     public Optional<FamilyRole> findFamilyRole(Long userId) {
         return familyMemberRepository.findByUserId(userId).map(FamilyMember::getFamilyRole);
@@ -53,9 +57,17 @@ public class FamilyService {
 
     @Transactional
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request) {
+        return createFamily(userId, request, null);
+    }
+
+    @Transactional
+    public FamilyResponse createFamily(Long userId, FamilyCreateRequest request, MultipartFile file) {
         User user = userService.getUser(userId);
         if (familyMemberRepository.existsByUserId(userId)) {
             throw new BusinessException(ErrorCode.FAMILY_ALREADY_JOINED);
+        }
+        if (ImageUrls.isProtected(request.childProfileImageUrl()) || (file != null && request.childProfileImageUrl() != null)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
 
         Family family = familyRepository.save(Family.create());
@@ -75,6 +87,11 @@ public class FamilyService {
 
         User childUser = userService.createChildUser(request.childNickname(), request.childProfileImageUrl());
         FamilyMember child = familyMemberRepository.save(FamilyMember.create(family.getId(), childUser.getId(), FamilyRole.CHILD));
+        if (file != null) {
+            childUser.updateProfileImage(imageService.store(userId, file));
+            // 이미지 저장·연결 실패는 Redis 초대코드를 만들기 전에 확인한다.
+            familyRepository.flush();
+        }
 
         InviteCode inviteCode = inviteCodeStore.issue(family.getId());
         return FamilyResponse.of(family, inviteCode,
