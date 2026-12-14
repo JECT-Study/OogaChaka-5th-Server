@@ -8,11 +8,14 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import lombok.*;
+import org.hibernate.annotations.DynamicUpdate;
 
 /** 사용자. 가족 소속과 역할은 FamilyMember가 관리한다. */
 @Getter
 @Entity
 @Table(name = "users")
+// 푸시 설정과 다른 사용자 정보 변경이 서로의 오래된 값을 덮어쓰지 않게 변경 컬럼만 갱신한다.
+@DynamicUpdate
 @Builder(access = AccessLevel.PRIVATE)
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
@@ -27,6 +30,10 @@ public class User extends BaseTimeEntity {
 
     @Column(nullable = false)
     private long point;
+
+    @Builder.Default
+    @Column(nullable = false)
+    private boolean pushEnabled = true;
 
     @Column(length = 2048)
     private String profileImageUrl;
@@ -54,6 +61,10 @@ public class User extends BaseTimeEntity {
         if (profileImageUrl != null) {
             this.profileImageUrl = profileImageUrl;
         }
+    }
+
+    public void updatePushEnabled(boolean pushEnabled) {
+        this.pushEnabled = pushEnabled;
     }
 
     /** 잔액 검증을 마친 뒤 포인트를 바꾼다. 검증은 PointService·UserService가 담당한다. */
