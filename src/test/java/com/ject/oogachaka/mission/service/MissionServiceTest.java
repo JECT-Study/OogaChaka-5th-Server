@@ -3,16 +3,15 @@ package com.ject.oogachaka.mission.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.ject.oogachaka.character.service.CharacterService;
 import com.ject.oogachaka.family.entity.FamilyMember;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
@@ -37,6 +36,9 @@ import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
 import com.ject.oogachaka.mission.repository.MissionRepository;
+import com.ject.oogachaka.point.enums.PointReason;
+import com.ject.oogachaka.point.enums.PointReferenceType;
+import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.time.Clock;
@@ -94,12 +96,17 @@ class MissionServiceTest {
     @Mock
     private ImageService imageService;
 
+    @Mock
+    private PointService pointService;
+    @Mock
+    private CharacterService characterService;
+
     private MissionService service;
 
     @BeforeEach
     void setUp() {
         service = new MissionService(missionRepository, historyRepository, userService, familyService, events,
-            KST_DAY_START_CLOCK, imageService);
+            KST_DAY_START_CLOCK, imageService, pointService, characterService);
     }
 
     // 부모가 고른 같은 가족의 자녀에게 TODO로 배정하고 부모의 생성 이력과 이벤트를 남긴다.
@@ -108,7 +115,7 @@ class MissionServiceTest {
     @CsvSource({"2026-11-21T14:59:59Z, 2026-11-21", "2026-11-21T15:00:00Z, 2026-11-22"})
     void 부모가_만들면_한국_날짜로_고른_자녀에게_배정한다(Instant instant, LocalDate expectedStartDate) {
         service = new MissionService(missionRepository, historyRepository, userService, familyService, events,
-            Clock.fixed(instant, new TimeConfig().clock().getZone()), imageService);
+            Clock.fixed(instant, new TimeConfig().clock().getZone()), imageService, pointService, characterService);
         stubRequester(PARENT, FamilyRole.PARENT);
         when(familyService.listUserIds(FAMILY, FamilyRole.CHILD)).thenReturn(List.of(CHILD));
         stubMissionSave();
@@ -189,7 +196,7 @@ class MissionServiceTest {
         mission.resubmitRegistration(TITLE, null, DATE, DATE, 30L);
         mission.approveRegistration(DATE);
         assertError(() -> service.requestCompletion(PARENT, MISSION, PROOF), ErrorCode.FORBIDDEN);
-        verifyNoInteractions(historyRepository, events);
+        verifyNoInteractions(historyRepository, events, pointService, characterService);
     }
 
     // 두 부모 결정 모두 가족 소속 → 부모 역할 → 반려 사유 순으로 거절하며 미션을 잠그거나 보상·이력·이벤트를 남기지 않는다.
@@ -206,7 +213,7 @@ class MissionServiceTest {
             .when(familyService).getFamilyMemberByUserId(PARENT);
         assertParentDecisionErrors(PARENT, rejection, ErrorCode.INVALID_REQUEST);
         assertParentDecisionErrors(PARENT, new MissionDecisionRequest(false, " \t"), ErrorCode.INVALID_REQUEST);
-        verifyNoInteractions(missionRepository, historyRepository, events, userService);
+        verifyNoInteractions(missionRepository, historyRepository, events, userService, pointService, characterService);
     }
 
     // 다른 가족의 미션 ID로 조회하거나 상태를 바꾸려 하면 두 경우 모두 MISSION_NOT_FOUND를 반환한다.
@@ -219,7 +226,7 @@ class MissionServiceTest {
 
         assertError(() -> service.getMission(PARENT, MISSION), ErrorCode.MISSION_NOT_FOUND);
         assertError(() -> service.decideRegistration(PARENT, MISSION, APPROVAL), ErrorCode.MISSION_NOT_FOUND);
-        verifyNoInteractions(historyRepository, events);
+        verifyNoInteractions(historyRepository, events, pointService, characterService);
     }
 
     // 첫 인증과 반려 후 재도전은 서로 다른 행동으로 기록되고 반려 사유와 재도전 사진·메시지가 보존된다.
@@ -238,7 +245,7 @@ class MissionServiceTest {
         assertThat(service.decideCompletion(PARENT, MISSION, rejection).status()).isEqualTo(MissionStatus.REJECTED);
         verifyHistory(PARENT, MissionActionType.COMPLETION_REJECTED, rejection.message(), null);
         verifyEvent(MissionActionType.COMPLETION_REJECTED, TITLE);
-        verify(userService, never()).addPoint(anyLong(), anyLong());
+        verifyNoInteractions(pointService, characterService);
 
         assertThat(service.requestCompletion(CHILD, MISSION, retry).status()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
         verifyHistory(CHILD, MissionActionType.COMPLETION_RETRIED, retry.message(), retry.imageUrl());
@@ -273,15 +280,34 @@ class MissionServiceTest {
         assertThat(service.decideCompletion(PARENT, MISSION, APPROVAL).status()).isEqualTo(MissionStatus.COMPLETED);
         assertError(() -> service.decideCompletion(PARENT, MISSION, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
 
-        verify(userService).addPoint(CHILD, 30L);
+        verify(pointService).earn(CHILD, 30L, PointReason.TASK_REWARD, PointReferenceType.TASK, MISSION);
+        verify(characterService).grantMissionExp(CHILD);
         verifyHistory(PARENT, MissionActionType.COMPLETION_APPROVED, null, null);
         verifyEvent(MissionActionType.COMPLETION_APPROVED, TITLE);
-        var order = inOrder(familyService, missionRepository, userService, historyRepository, events);
+        var order = inOrder(familyService, missionRepository, pointService, characterService, historyRepository, events);
         order.verify(familyService).getFamilyMemberByUserId(PARENT);
         order.verify(missionRepository).findForUpdateById(MISSION);
-        order.verify(userService).addPoint(CHILD, 30L);
+        order.verify(pointService).earn(CHILD, 30L, PointReason.TASK_REWARD, PointReferenceType.TASK, MISSION);
+        verify(characterService).grantMissionExp(CHILD);
         order.verify(historyRepository).save(any(MissionHistory.class));
         order.verify(events).publishEvent(any(MissionEvent.class));
+    }
+
+    // 0점 미션은 양수만 받는 포인트 원장을 쓰지 않고, 완료 경험치는 정상 지급한다.
+    @Test
+    void 영점_미션도_완료_경험치를_지급한다() {
+        stubRequester(PARENT, FamilyRole.PARENT);
+        Mission mission = Mission.create(FAMILY, PARENT, CHILD, TITLE, null, DATE, DATE, 0L);
+        ReflectionTestUtils.setField(mission, "id", MISSION);
+        mission.requestCompletion();
+        stubLockedMission(mission);
+
+        assertThat(service.decideCompletion(PARENT, MISSION, APPROVAL).status()).isEqualTo(MissionStatus.COMPLETED);
+
+        verifyNoInteractions(pointService);
+        verify(characterService).grantMissionExp(CHILD);
+        verifyHistory(PARENT, MissionActionType.COMPLETION_APPROVED, null, null);
+        verifyEvent(MissionActionType.COMPLETION_APPROVED, TITLE);
     }
 
     // 같은 날짜의 목록에는 등록 대기 건이 포함되지만 요약은 등록된 미션만 완료·미완료로 집계한다.

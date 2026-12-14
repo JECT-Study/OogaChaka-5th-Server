@@ -39,12 +39,6 @@ public class UserService {
         return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
     }
 
-    // 같은 자녀의 미션이 동시에 승인돼도 포인트가 덮어써지지 않도록 DB에서 더한다.
-    @Transactional(propagation = Propagation.MANDATORY)
-    public void addPoint(Long userId, long amount) {
-        userRepository.addPoint(userId, amount);
-    }
-
     public UserPushPreferenceResponse getPushPreference(Long userId) {
         return UserPushPreferenceResponse.from(getUser(userId));
     }
