@@ -62,7 +62,8 @@ public interface MissionControllerDocs {
         MissionCompletionUploadRequest request, MultipartFile file);
 
     @Operation(summary = "완료 인증 승인·반려",
-        description = "같은 가족의 부모가 VERIFICATION_REQUESTED를 승인하면 COMPLETED가 되고 자녀에게 포인트를 지급하며, 반려하면 REJECTED가 된다. "
+        description = "같은 가족의 부모가 VERIFICATION_REQUESTED를 처음 승인하면 COMPLETED가 되고 담당 자녀에게 포인트·적립 이력과 설정된 경험치를 한 번 지급한다. "
+            + "0점은 포인트 이력 없이 경험치만 지급한다. 캐릭터 누락은 404 CHARACTER_NOT_FOUND이며 상태·이력·보상은 모두 롤백된다. 반려하면 REJECTED가 된다. "
             + "자녀는 403 FORBIDDEN, 미션을 찾을 수 없으면 404 MISSION_NOT_FOUND, 상태 충돌은 409 MISSION_INVALID_STATUS, 사유 누락은 400 INVALID_REQUEST다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<MissionResponse> decideCompletion(Long userId, Long id, MissionDecisionRequest request);

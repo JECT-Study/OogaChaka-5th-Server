@@ -1,5 +1,6 @@
 package com.ject.oogachaka.mission.service;
 
+import com.ject.oogachaka.character.service.CharacterService;
 import com.ject.oogachaka.family.entity.FamilyMember;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
@@ -23,6 +24,9 @@ import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
 import com.ject.oogachaka.mission.repository.MissionRepository;
+import com.ject.oogachaka.point.enums.PointReason;
+import com.ject.oogachaka.point.enums.PointReferenceType;
+import com.ject.oogachaka.point.service.PointService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.time.Clock;
@@ -38,6 +42,7 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -66,6 +71,8 @@ public class MissionService {
     private final ApplicationEventPublisher eventPublisher;
     private final Clock clock;
     private final ImageService imageService;
+    private final PointService pointService;
+    private final CharacterService characterService;
 
     // 마감 알림 대상. 종료일이 오늘이고 자녀가 아직 인증을 보내지 않은(TODO·REJECTED) 미션이다.
     public List<Mission> listMissionsDueToday() {
@@ -140,12 +147,19 @@ public class MissionService {
         return MissionResponse.from(mission);
     }
 
-    @Transactional
+    // 미션 → 사용자 → 캐릭터 순으로 잠근다. 캐릭터 서비스와 같이 간격 잠금을 피하도록 READ COMMITTED로 연다.
+    // 보상 서비스는 이 트랜잭션에 참여하므로 지급이나 이력 저장 실패 시 완료 상태도 함께 롤백된다.
+    // 컨트롤러는 바깥 트랜잭션 없이 호출한다. 이미 열린 트랜잭션 안에서 부르면 격리 수준은 바깥 것을 따른다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public MissionResponse decideCompletion(Long userId, Long missionId, MissionDecisionRequest request) {
         Mission mission = validateParentDecisionAndLockMission(userId, missionId, request);
         if (request.approved()) {
             mission.approveCompletion();
-            userService.addPoint(mission.getAssignedChildId(), mission.getRewardPoint());
+            if (mission.getRewardPoint() > 0) {
+                pointService.earn(mission.getAssignedChildId(), mission.getRewardPoint(),
+                    PointReason.TASK_REWARD, PointReferenceType.TASK, mission.getId());
+            }
+            characterService.grantMissionExp(mission.getAssignedChildId());
             recordAndPublishEvent(mission, userId, MissionActionType.COMPLETION_APPROVED);
         } else {
             mission.rejectCompletion();
