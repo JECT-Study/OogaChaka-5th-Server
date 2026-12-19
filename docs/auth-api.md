@@ -50,7 +50,7 @@ Content-Type: application/json
 ## 자녀 입장(초대코드)
 
 부모가 `POST /api/v1/families`에 자녀 프로필(닉네임·이미지)을 보내 가족을 만들면 자녀 계정이 미리 만들어지고 초대코드가 발급된다.
-코드는 영문 대문자와 숫자로 구성된 6자리이며, 5분 동안 한 번만 쓸 수 있다.
+코드는 영문 대문자와 숫자로 구성된 6자리이며, 48시간 동안 한 번만 쓸 수 있다.
 
 자녀 앱은 `POST /api/v1/families/join`에 초대코드를 보낸다. 대소문자를 구분하지 않고 앞뒤 공백을 무시한다.
 
@@ -92,7 +92,7 @@ Content-Type: application/json
 응답의 `data`에는 새 코드와 만료 시각이 담긴다.
 
 ```json
-{"inviteCode":"R8NW3A","inviteCodeExpiresAt":"2026-11-24T05:05:00Z"}
+{"inviteCode":"R8NW3A","inviteCodeExpiresAt":"2026-11-26T05:00:00Z"}
 ```
 
 이미 연결된 자녀가 새 코드로 입장하면 같은 자녀 계정으로 로그인하며 `isNewUser`는 `false`다.

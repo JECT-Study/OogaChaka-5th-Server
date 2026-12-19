@@ -70,7 +70,7 @@ class FamilyControllerTest {
         FamilyMemberResponse parent = new FamilyMemberResponse(7L, "우가", "https://example.com/me.png", FamilyRole.PARENT, true);
         FamilyMemberResponse child = new FamilyMemberResponse(8L, "차카", request.childProfileImageUrl(), FamilyRole.CHILD, false);
         when(service.createFamily(7L, request)).thenReturn(new FamilyResponse(5L, "K7MP2Q",
-            OffsetDateTime.parse("2026-11-24T05:05:00Z"), List.of(parent, child)));
+            OffsetDateTime.parse("2026-11-26T05:00:00Z"), List.of(parent, child)));
 
         mvc.perform(post("/api/v1/families").contentType(MediaType.APPLICATION_JSON).content("""
                 {"childNickname":"차카","childProfileImageUrl":"https://example.com/child.png"}
@@ -79,7 +79,7 @@ class FamilyControllerTest {
             .andExpect(jsonPath("$.code").value("CREATED"))
             .andExpect(jsonPath("$.data.familyId").value(5))
             .andExpect(jsonPath("$.data.inviteCode").value("K7MP2Q"))
-            .andExpect(jsonPath("$.data.inviteCodeExpiresAt").value("2026-11-24T05:05:00Z"))
+            .andExpect(jsonPath("$.data.inviteCodeExpiresAt").value("2026-11-26T05:00:00Z"))
             .andExpect(jsonPath("$.data.members[0].userId").value(7))
             .andExpect(jsonPath("$.data.members[0].nickname").value("우가"))
             .andExpect(jsonPath("$.data.members[0].profileImageUrl").value("https://example.com/me.png"))
@@ -159,12 +159,12 @@ class FamilyControllerTest {
     @Test
     void 인증_사용자의_재발급_코드를_반환한다() throws Exception {
         when(service.reissueInviteCode(7L)).thenReturn(new FamilyInviteCodeResponse("K7MP2Q",
-            OffsetDateTime.parse("2026-11-24T05:05:00Z")));
+            OffsetDateTime.parse("2026-11-26T05:00:00Z")));
 
         mvc.perform(post("/api/v1/families/me/invite-code"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.code").value("SUCCESS"))
             .andExpect(jsonPath("$.data.inviteCode").value("K7MP2Q"))
-            .andExpect(jsonPath("$.data.inviteCodeExpiresAt").value("2026-11-24T05:05:00Z"));
+            .andExpect(jsonPath("$.data.inviteCodeExpiresAt").value("2026-11-26T05:00:00Z"));
     }
 }

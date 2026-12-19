@@ -145,7 +145,7 @@ public class FamilyService {
     public ChildJoinResult joinAsChild(String inviteCode) {
         Long familyId = inviteCodeStore.consume(normalizeInviteCode(inviteCode))
             .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_INVITE_CODE_NOT_FOUND));
-        // 가족 생성이 롤백되면 자녀 구성원 없이 초대코드만 Redis에 최대 5분간 남을 수 있다.
+        // 가족 생성이 롤백되면 자녀 구성원 없이 초대코드만 Redis에 최대 48시간 남을 수 있다.
         FamilyMember child = familyMemberRepository.findAllByFamilyIdAndFamilyRole(familyId, FamilyRole.CHILD)
             .stream().findFirst()
             .orElseThrow(() -> new BusinessException(ErrorCode.FAMILY_INVITE_CODE_NOT_FOUND));

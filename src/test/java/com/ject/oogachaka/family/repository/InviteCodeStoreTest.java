@@ -29,7 +29,7 @@ import org.springframework.data.redis.core.ValueOperations;
 @ExtendWith(MockitoExtension.class)
 class InviteCodeStoreTest {
 
-    private static final Duration TTL = Duration.ofMinutes(5);
+    private static final Duration TTL = Duration.ofHours(48);
     private static final String FAMILY_KEY = "oogachaka:family:invite:family:5";
     private static final String CODE_PREFIX = "oogachaka:family:invite:code:";
 
@@ -48,7 +48,7 @@ class InviteCodeStoreTest {
         store = new InviteCodeStore(redis, clock);
     }
 
-    // 이전 코드가 있는 가족에 재발급하면 새 6자리 코드를 양쪽 키에 5분간 저장하고 이전 코드 키를 지운다.
+    // 이전 코드가 있는 가족에 재발급하면 새 6자리 코드를 양쪽 키에 48시간 저장하고 이전 코드 키를 지운다.
     @Test
     void 가족의_코드를_교체하고_새_만료_시각을_반환한다() {
         when(values.setIfAbsent(anyString(), eq("5"), eq(TTL))).thenReturn(true);
@@ -57,7 +57,7 @@ class InviteCodeStoreTest {
         InviteCode issued = store.issue(5L);
 
         assertThat(issued.code()).matches("[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}");
-        assertThat(issued.expiresAt()).isEqualTo(OffsetDateTime.parse("2026-11-24T05:05:00Z"));
+        assertThat(issued.expiresAt()).isEqualTo(OffsetDateTime.parse("2026-11-26T05:00:00Z"));
         verify(values).setIfAbsent(CODE_PREFIX + issued.code(), "5", TTL);
         verify(values).setGet(FAMILY_KEY, issued.code(), TTL);
         verify(redis).delete(CODE_PREFIX + "K7MP2Q");
