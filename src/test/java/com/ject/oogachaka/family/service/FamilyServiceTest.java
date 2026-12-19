@@ -48,7 +48,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 class FamilyServiceTest {
 
     private static final FamilyCreateRequest REQUEST = new FamilyCreateRequest("차카", "https://example.com/child.png");
-    private static final InviteCode INVITE_CODE = new InviteCode("K7MP2Q", OffsetDateTime.parse("2026-11-24T05:05:00Z"));
+    private static final InviteCode INVITE_CODE = new InviteCode("K7MP2Q", OffsetDateTime.parse("2026-11-26T05:00:00Z"));
 
     @Mock
     private FamilyMemberRepository familyMemberRepository;

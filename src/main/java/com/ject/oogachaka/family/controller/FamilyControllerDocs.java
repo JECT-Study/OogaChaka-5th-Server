@@ -18,7 +18,7 @@ import org.springframework.web.multipart.MultipartFile;
 public interface FamilyControllerDocs {
 
     @Operation(summary = "가족 생성",
-        description = "요청자를 부모로 등록하고 자녀 프로필로 자녀 계정을 만든 뒤 5분간 유효한 1회용 초대코드를 발급한다. "
+        description = "요청자를 부모로 등록하고 자녀 프로필로 자녀 계정을 만든 뒤 48시간 동안 유효한 1회용 초대코드를 발급한다. "
             + "이미 가족에 속하면 409 FAMILY_ALREADY_JOINED, 입력 검증에 실패하면 400 INVALID_REQUEST를 반환한다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<FamilyResponse> createFamily(@Parameter(hidden = true) Long userId, FamilyCreateRequest request);
@@ -43,7 +43,7 @@ public interface FamilyControllerDocs {
     ApiResponse<SocialLoginResponse> joinAsChild(FamilyJoinRequest request);
 
     @Operation(summary = "초대코드 재발급",
-        description = "5분간 유효한 새 코드와 만료 시각을 반환하고 이전 코드를 즉시 무효화한다. "
+        description = "48시간 동안 유효한 새 코드와 만료 시각을 반환하고 이전 코드를 즉시 무효화한다. "
             + "부모가 아니면 403 FORBIDDEN, 속한 가족이 없으면 404 FAMILY_NOT_FOUND를 반환한다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<FamilyInviteCodeResponse> reissueInviteCode(@Parameter(hidden = true) Long userId);
