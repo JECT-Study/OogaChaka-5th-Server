@@ -9,10 +9,13 @@ import static org.assertj.core.api.Assertions.within;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.ject.oogachaka.character.config.CharacterExpProperties;
+import com.ject.oogachaka.character.config.CharacterGachaProperties;
+import com.ject.oogachaka.character.dto.CharacterGachaResponse;
 import com.ject.oogachaka.character.dto.CharacterPurchaseResponse;
 import com.ject.oogachaka.character.entity.Character;
 import com.ject.oogachaka.character.entity.CharacterInventory;
@@ -41,6 +44,8 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -58,12 +63,13 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.test.util.ReflectionTestUtils;
 
 /**
- * 캐릭터 생성, 경험치 진화, 장착과 소품 1회 구매를 검증한다. 저장소와 포인트 서비스, EntityManager·Hibernate 세션은 목 객체다.
+ * 캐릭터 생성, 경험치 진화, 장착과 소품 1회 구매·가챠 뽑기를 검증한다. 저장소와 포인트 서비스, EntityManager·Hibernate 세션은 목 객체다.
  * 실제 MySQL 잠금·스냅샷 동작은 CharacterConcurrencyIntegrationTest가 검증한다.
  */
 @ExtendWith(MockitoExtension.class)
@@ -99,11 +105,12 @@ class CharacterServiceTest {
     private EntityPersister persister;
 
     private CharacterService characterService;
+    private CharacterGachaProperties gachaProperties;
 
-    /** 다음 nextInt(origin, bound)가 돌려줄 값. null이면 상한(bound - 1)을 고른다. */
+    /** 다음 nextInt(origin, bound)·nextInt(bound)가 돌려줄 값. null이면 상한(bound - 1)을 고른다. */
     private Integer nextRoll;
 
-    /** 미션 경험치 추첨을 테스트가 고정한다. 범위 밖 값을 돌려주지 않도록 origin~bound-1로 자른다. */
+    /** 미션 경험치·가챠 추첨을 테스트가 고정한다. 범위 밖 값을 돌려주지 않도록 origin~bound-1로 자른다. */
     private final RandomGenerator fixedRandom = new RandomGenerator() {
         @Override
         public long nextLong() {
@@ -115,13 +122,19 @@ class CharacterServiceTest {
             int value = nextRoll == null ? bound - 1 : nextRoll;
             return Math.max(origin, Math.min(bound - 1, value));
         }
+
+        @Override
+        public int nextInt(int bound) {
+            return nextInt(0, bound);
+        }
     };
 
     @BeforeEach
     void setUp() {
+        gachaProperties = new CharacterGachaProperties();
         characterService = new CharacterService(characterRepository, characterInventoryRepository, characterEquipmentRepository,
             characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties(),
-            fixedRandom, entityManager);
+            gachaProperties, fixedRandom, entityManager);
     }
 
     // 자녀의 첫 캐릭터는 알과 경험치 0으로 만든다.
@@ -226,7 +239,7 @@ class CharacterServiceTest {
     void 실제_난수로도_미션_경험치는_범위를_벗어나지_않는다() {
         characterService = new CharacterService(characterRepository, characterInventoryRepository, characterEquipmentRepository,
             characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties(),
-            RandomGenerator.getDefault(), entityManager);
+            new CharacterGachaProperties(), RandomGenerator.getDefault(), entityManager);
         Character egg = character(0, GrowthStage.EGG);
         givenManagedCharacter(null);
         when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));
@@ -488,6 +501,173 @@ class CharacterServiceTest {
         verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
     }
 
+    // 보유한 201을 빼고 판매 중인 [202, 203] 중 난수 인덱스 1인 203을 뽑는다. 인벤토리를 만든 뒤 그 ID를 참조로 가챠 가격 100을 차감한다.
+    // 멱등 키가 없으면 멱등 기록 없이 바로 뽑고, 보유 소품 조회는 사용자 행 잠금 뒤에 한다.
+    @Test
+    void 가챠는_보유하지_않은_판매_중_소품에서_뽑아_지급하고_가격만큼_차감한다() {
+        child();
+        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character(0, GrowthStage.EGG)));
+        when(characterInventoryRepository.findByUserIdForUpdate(3L)).thenReturn(owned(201L));
+        when(characterItemRepository.findByActiveTrueOrderByIdAsc())
+            .thenReturn(List.of(item(201L, EquipSlot.HEAD), item(202L, EquipSlot.BODY), item(203L, EquipSlot.ACCESSORY)));
+        givenSavedInventory(501L);
+        when(pointService.spend(3L, 100, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L))
+            .thenReturn(new PointLedgerEntry(9L, -100, 400, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L));
+        nextRoll = 1;
+
+        CharacterGachaResponse drawn = characterService.draw(3L, null);
+
+        assertThat(drawn.inventoryId()).isEqualTo(501L);
+        assertThat(drawn.itemId()).isEqualTo(203L);
+        assertThat(drawn.name()).isEqualTo("소품203");
+        assertThat(drawn.equipSlot()).isEqualTo(EquipSlot.ACCESSORY);
+        assertThat(drawn.spentPoints()).isEqualTo(100);
+        assertThat(drawn.remainingPoints()).isEqualTo(400);
+        assertThat(drawn.drawnAt().getOffset()).isEqualTo(ZoneOffset.UTC);
+        ArgumentCaptor<CharacterInventory> saved = ArgumentCaptor.forClass(CharacterInventory.class);
+        verify(characterInventoryRepository).save(saved.capture());
+        assertThat(saved.getValue().getUserId()).isEqualTo(3L);
+        assertThat(saved.getValue().getCharacterItemId()).isEqualTo(203L);
+        var order = inOrder(userService, characterInventoryRepository, pointService);
+        order.verify(userService).lockUser(3L);
+        order.verify(characterInventoryRepository).findByUserIdForUpdate(3L);
+        order.verify(characterInventoryRepository).save(any(CharacterInventory.class));
+        order.verify(pointService).spend(3L, 100, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L);
+        verify(idempotencyService, never()).execute(any(), any(), any(), any(), any(), any());
+    }
+
+    // 판매 중인 소품이 없거나 모두 보유했으면 409 NO_DRAWABLE_CHARACTER_ITEM이고, 인벤토리 저장과 포인트 차감을 하지 않는다.
+    @Test
+    void 뽑을_소품이_없으면_차감하지_않고_거절한다() {
+        child();
+        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character(0, GrowthStage.EGG)));
+        when(characterInventoryRepository.findByUserIdForUpdate(3L)).thenReturn(owned(201L, 202L));
+        when(characterItemRepository.findByActiveTrueOrderByIdAsc())
+            .thenReturn(List.of(), List.of(item(201L, EquipSlot.HEAD), item(202L, EquipSlot.BODY)));
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            assertThatThrownBy(() -> characterService.draw(3L, null))
+                .extracting(exception -> ((BusinessException) exception).getErrorCode())
+                .isEqualTo(ErrorCode.NO_DRAWABLE_CHARACTER_ITEM);
+        }
+        verify(characterInventoryRepository, never()).save(any());
+        verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+    }
+
+    // 포인트 서비스가 잔액 부족을 던지면 성공 응답으로 바꾸지 않고 INSUFFICIENT_POINTS를 그대로 전파한다.
+    // 먼저 저장한 인벤토리의 실제 롤백은 목으로 확인할 수 없고 CharacterConcurrencyIntegrationTest가 MySQL에서 검증한다.
+    @Test
+    void 포인트가_부족하면_잔액_부족을_전파한다() {
+        child();
+        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character(0, GrowthStage.EGG)));
+        when(characterInventoryRepository.findByUserIdForUpdate(3L)).thenReturn(List.of());
+        when(characterItemRepository.findByActiveTrueOrderByIdAsc()).thenReturn(List.of(item(201L, EquipSlot.HEAD)));
+        givenSavedInventory(501L);
+        when(pointService.spend(3L, 100, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L))
+            .thenThrow(new BusinessException(ErrorCode.INSUFFICIENT_POINTS));
+
+        assertThatThrownBy(() -> characterService.draw(3L, null))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.INSUFFICIENT_POINTS);
+    }
+
+    // 부모는 사용자 행을 잠그기 전에 403이고, 캐릭터가 없는 자녀는 후보를 조회하거나 차감하지 않고 404다.
+    @Test
+    void 부모이거나_캐릭터가_없으면_뽑지_않는다() {
+        when(familyService.getFamilyMemberByUserId(1L)).thenReturn(FamilyMember.create(5L, 1L, FamilyRole.PARENT));
+        assertThatThrownBy(() -> characterService.draw(1L, null))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.FORBIDDEN);
+        verify(userService, never()).lockUser(any());
+
+        child();
+        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.empty());
+        assertThatThrownBy(() -> characterService.draw(3L, null))
+            .extracting(exception -> ((BusinessException) exception).getErrorCode())
+            .isEqualTo(ErrorCode.CHARACTER_NOT_FOUND);
+        verify(characterItemRepository, never()).findByActiveTrueOrderByIdAsc();
+        verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+    }
+
+    // 멱등 키를 보내면 앞뒤 공백을 뺀 UUID와 상수 지문을 요청 내용으로 멱등 기록에 맡기고, 사용자 행 잠금은 그보다 먼저 잡는다.
+    @Test
+    void 멱등_키가_있으면_잠근_뒤_멱등_기록으로_실행한다() {
+        child();
+        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character(0, GrowthStage.EGG)));
+        when(characterInventoryRepository.findByUserIdForUpdate(3L)).thenReturn(List.of());
+        when(characterItemRepository.findByActiveTrueOrderByIdAsc()).thenReturn(List.of(item(201L, EquipSlot.HEAD)));
+        givenSavedInventory(501L);
+        when(pointService.spend(3L, 100, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L))
+            .thenReturn(new PointLedgerEntry(9L, -100, 0, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L));
+        when(idempotencyService.execute(eq(3L), eq(CharacterService.GACHA_SCOPE), eq(IDEMPOTENCY_KEY), eq(CharacterService.GACHA_FINGERPRINT),
+            eq(CharacterGachaResponse.class), any()))
+            .thenAnswer(invocation -> invocation.<Supplier<CharacterGachaResponse>>getArgument(5).get());
+
+        CharacterGachaResponse drawn = characterService.draw(3L, " " + IDEMPOTENCY_KEY + " ");
+
+        assertThat(drawn.itemId()).isEqualTo(201L);
+        var order = inOrder(userService, idempotencyService);
+        order.verify(userService).lockUser(3L);
+        order.verify(idempotencyService).execute(eq(3L), eq(CharacterService.GACHA_SCOPE), eq(IDEMPOTENCY_KEY), eq(CharacterService.GACHA_FINGERPRINT),
+            eq(CharacterGachaResponse.class), any());
+    }
+
+    // 같은 멱등 키의 재요청은 배포 중이나 뒤에 가챠 가격 설정이 바뀌어도 지문이 같아 충돌하지 않고 최초 응답(당시 차감 100)을 그대로 받는다.
+    // 멱등 기록은 실제 IdempotencyService처럼 지문이 다르면 IDEMPOTENCY_KEY_CONFLICT, 같으면 저장된 응답을 돌려주는 가짜로 둔다.
+    @Test
+    void 가챠_가격이_바뀌어도_같은_멱등_키의_재요청은_최초_응답을_돌려준다() {
+        child();
+        when(characterRepository.findFirstByUserIdOrderByIdAsc(3L)).thenReturn(Optional.of(character(0, GrowthStage.EGG)));
+        when(characterInventoryRepository.findByUserIdForUpdate(3L)).thenReturn(List.of());
+        when(characterItemRepository.findByActiveTrueOrderByIdAsc()).thenReturn(List.of(item(201L, EquipSlot.HEAD)));
+        givenSavedInventory(501L);
+        when(pointService.spend(3L, 100, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L))
+            .thenReturn(new PointLedgerEntry(9L, -100, 400, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L));
+        Map<String, String> fingerprints = new HashMap<>();
+        Map<String, Object> responses = new HashMap<>();
+        when(idempotencyService.execute(eq(3L), eq(CharacterService.GACHA_SCOPE), eq(IDEMPOTENCY_KEY), any(),
+            eq(CharacterGachaResponse.class), any()))
+            .thenAnswer(invocation -> {
+                String fingerprint = invocation.getArgument(3);
+                String stored = fingerprints.get(IDEMPOTENCY_KEY);
+                if (stored != null) {
+                    if (!stored.equals(fingerprint)) {
+                        throw new BusinessException(ErrorCode.IDEMPOTENCY_KEY_CONFLICT);
+                    }
+                    return responses.get(IDEMPOTENCY_KEY);
+                }
+                Object result = invocation.<Supplier<CharacterGachaResponse>>getArgument(5).get();
+                fingerprints.put(IDEMPOTENCY_KEY, fingerprint);
+                responses.put(IDEMPOTENCY_KEY, result);
+                return result;
+            });
+
+        CharacterGachaResponse first = characterService.draw(3L, IDEMPOTENCY_KEY);
+        gachaProperties.setPrice(150L);
+        CharacterGachaResponse replayed = characterService.draw(3L, IDEMPOTENCY_KEY);
+
+        assertThat(replayed).isEqualTo(first);
+        assertThat(replayed.spentPoints()).isEqualTo(100);
+        verify(characterInventoryRepository).save(any(CharacterInventory.class));
+        verify(pointService).spend(3L, 100, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, 501L);
+        verify(pointService, never()).spend(any(), eq(150L), any(), any(), any());
+        verify(idempotencyService, times(2)).execute(eq(3L), eq(CharacterService.GACHA_SCOPE),
+            eq(IDEMPOTENCY_KEY), eq(CharacterService.GACHA_FINGERPRINT), eq(CharacterGachaResponse.class), any());
+    }
+
+    // 멱등 키를 보냈는데 비어 있거나 UUID가 아니면 키 없는 새 뽑기로 처리하지 않고 400 INVALID_REQUEST다.
+    @Test
+    void 잘못된_멱등_키는_뽑지_않고_거절한다() {
+        child();
+        for (String key : List.of("", "  ", "not-a-uuid")) {
+            assertThatThrownBy(() -> characterService.draw(3L, key))
+                .extracting(exception -> ((BusinessException) exception).getErrorCode())
+                .isEqualTo(ErrorCode.INVALID_REQUEST);
+        }
+        verify(userService, never()).lockUser(any());
+        verify(pointService, never()).spend(any(), anyLong(), any(), any(), any());
+    }
+
     /** 영속성 컨텍스트에서 사용자 3의 캐릭터로 찾을 엔티티를 정한다. null이면 아직 관리하지 않는 캐릭터다. */
     @SuppressWarnings("unchecked")
     private void givenManagedCharacter(Character managed) {
@@ -519,6 +699,24 @@ class CharacterServiceTest {
         ReflectionTestUtils.setField(character, "id", 101L);
         character.applyGrowth(exp, stage, null);
         return character;
+    }
+
+    private void givenSavedInventory(Long inventoryId) {
+        when(characterInventoryRepository.save(any(CharacterInventory.class))).thenAnswer(invocation -> {
+            CharacterInventory inventory = invocation.getArgument(0);
+            ReflectionTestUtils.setField(inventory, "id", inventoryId);
+            return inventory;
+        });
+    }
+
+    private static List<CharacterInventory> owned(Long... itemIds) {
+        return Arrays.stream(itemIds).map(itemId -> CharacterInventory.create(3L, itemId)).toList();
+    }
+
+    private static CharacterItem item(Long id, EquipSlot slot) {
+        CharacterItem item = CharacterItem.create("소품" + id, "설명", "/api/v1/images/character-items/" + id, 300, slot);
+        ReflectionTestUtils.setField(item, "id", id);
+        return item;
     }
 
     private static CharacterItem item(boolean active) {

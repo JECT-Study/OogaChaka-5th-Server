@@ -22,6 +22,11 @@ public interface CharacterInventoryRepository extends JpaRepository<CharacterInv
     List<CharacterInventory> findByUserIdAndCharacterItemIdForUpdate(@Param("userId") Long userId,
                                                                      @Param("characterItemId") Long characterItemId);
 
+    /** 사용자 행을 잠근 뒤 호출한다. 잠금 조회라 바깥 트랜잭션이 REPEATABLE READ여도 먼저 커밋된 지급을 스냅샷이 가리지 않는다. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select inventory from CharacterInventory inventory where inventory.userId = :userId")
+    List<CharacterInventory> findByUserIdForUpdate(@Param("userId") Long userId);
+
     @Query("select inventory.characterItemId from CharacterInventory inventory where inventory.userId = :userId")
     List<Long> findItemIdsByUserId(@Param("userId") Long userId);
 
