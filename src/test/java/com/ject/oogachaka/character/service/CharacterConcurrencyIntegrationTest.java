@@ -1,9 +1,12 @@
 package com.ject.oogachaka.character.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ject.oogachaka.character.config.CharacterConfig;
+import com.ject.oogachaka.character.config.CharacterGachaProperties;
 import com.ject.oogachaka.character.dto.CharacterCreateResponse;
+import com.ject.oogachaka.character.dto.CharacterGachaResponse;
 import com.ject.oogachaka.character.dto.CharacterPurchaseResponse;
 import com.ject.oogachaka.character.dto.CharacterNameResponse;
 import com.ject.oogachaka.character.dto.EquipmentResponse;
@@ -21,6 +24,7 @@ import com.ject.oogachaka.global.idempotency.IdempotencyService;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.point.entity.PointHist;
 import com.ject.oogachaka.point.enums.PointHistoryType;
+import com.ject.oogachaka.point.enums.PointReason;
 import com.ject.oogachaka.point.repository.PointHistRepository;
 import com.ject.oogachaka.point.repository.PointHistSpecifications;
 import com.ject.oogachaka.support.MySqlIntegrationTest;
@@ -44,10 +48,11 @@ import org.springframework.boot.autoconfigure.ImportAutoConfiguration;
 import org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration;
 import org.springframework.context.annotation.Import;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 사용자 행 잠금 뒤의 잠금 조회가 실제 MySQL(기본 REPEATABLE READ)에서 캐릭터 경험치·구매·장착 경합을 막는지 검증한다.
+ * 사용자 행 잠금 뒤의 잠금 조회가 실제 MySQL(기본 REPEATABLE READ)에서 캐릭터 경험치·구매·가챠·장착 경합을 막는지 검증한다.
  * 생성·장착·구매는 READ COMMITTED로 실행되므로 서로 다른 사용자의 동시 요청이 gap lock 데드락 없이 끝나는지도 본다.
  * 각 스레드의 호출은 서비스 프록시를 통해 별도 트랜잭션으로 커밋된다.
  * 같은 트랜잭션 안의 검증에서 다른 트랜잭션의 커밋은 같은 스레드에서 현재 트랜잭션을 잠시 멈추고 새 트랜잭션(REQUIRES_NEW)으로 한다.
@@ -80,6 +85,9 @@ class CharacterConcurrencyIntegrationTest extends MySqlIntegrationTest {
 
     @Autowired
     private PointHistRepository pointHistRepository;
+
+    @Autowired
+    private CharacterGachaProperties characterGachaProperties;
 
     private ExecutorService executor;
 
@@ -241,6 +249,124 @@ class CharacterConcurrencyIntegrationTest extends MySqlIntegrationTest {
             assertThat(characterInventoryRepository.findItemIdsByUserId(childId)).as("round %d", round)
                 .containsExactly(itemId);
         }
+    }
+
+    // 잔액이 가챠 1회 가격뿐인 자녀가 키 없이 동시에 두 번 뽑으면 하나만 성공하고 나머지는 INSUFFICIENT_POINTS다.
+    // 실패한 쪽이 먼저 저장한 인벤토리는 롤백되어 보유 소품·포인트 이력이 하나씩만 남는다(이중 차감 없음).
+    // 빈 DB에서 단독 실행해도 두 번째 뽑기가 NO_DRAWABLE_CHARACTER_ITEM이 아니라 잔액 부족에 걸리도록 판매 중 소품을 둘 이상 둔다.
+    @Test
+    void 잔액이_한_번뿐이면_동시에_뽑아도_한_번만_지급하고_차감한다() throws Exception {
+        long price = characterGachaProperties.getPrice();
+        for (int round = 0; round < ROUNDS; round++) {
+            Long childId = saveChildWithPoint(price);
+            characterService.create(childId, "차근이");
+            saveItem();
+            saveItem();
+
+            List<Outcome<CharacterGachaResponse>> outcomes = runConcurrently(
+                () -> characterService.draw(childId, null),
+                () -> characterService.draw(childId, null));
+
+            List<CharacterGachaResponse> successes = outcomes.stream()
+                .filter(Outcome::succeeded).map(Outcome::value).toList();
+            List<Throwable> failures = outcomes.stream()
+                .filter(outcome -> !outcome.succeeded()).map(Outcome::error).toList();
+            assertThat(successes).as("round %d", round).singleElement()
+                .satisfies(response -> assertThat(response.remainingPoints()).isZero());
+            assertThat(failures).as("round %d", round).singleElement()
+                .isInstanceOfSatisfying(BusinessException.class,
+                    exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.INSUFFICIENT_POINTS));
+            assertThat(committedPoint(childId)).as("round %d", round).isZero();
+            assertThat(histories(childId)).as("round %d", round).singleElement()
+                .satisfies(history -> assertThat(history.getReason()).isEqualTo(PointReason.CHARACTER_GACHA));
+            assertThat(characterInventoryRepository.findItemIdsByUserId(childId)).as("round %d", round)
+                .containsExactly(successes.get(0).itemId());
+        }
+    }
+
+    // 뽑을 소품이 하나뿐이고 잔액이 두 번 분량이어도, 동시에 두 번 뽑으면 하나만 그 소품을 받고 나머지는 NO_DRAWABLE_CHARACTER_ITEM이다.
+    // 사용자 행 잠금 뒤 보유 목록을 다시 읽으므로 같은 소품이 중복 지급되거나 두 번 차감되지 않는다.
+    @Test
+    void 남은_소품이_하나면_동시에_뽑아도_중복_지급하지_않는다() throws Exception {
+        long price = characterGachaProperties.getPrice();
+        for (int round = 0; round < ROUNDS; round++) {
+            Long childId = saveChildWithPoint(price * 2);
+            characterService.create(childId, "차근이");
+            Long itemId = saveItem();
+            ownAllActiveItemsExcept(childId, itemId);
+
+            List<Outcome<CharacterGachaResponse>> outcomes = runConcurrently(
+                () -> characterService.draw(childId, null),
+                () -> characterService.draw(childId, null));
+
+            List<CharacterGachaResponse> successes = outcomes.stream()
+                .filter(Outcome::succeeded).map(Outcome::value).toList();
+            List<Throwable> failures = outcomes.stream()
+                .filter(outcome -> !outcome.succeeded()).map(Outcome::error).toList();
+            assertThat(successes).as("round %d", round).singleElement()
+                .satisfies(response -> assertThat(response.itemId()).isEqualTo(itemId));
+            assertThat(failures).as("round %d", round).singleElement()
+                .isInstanceOfSatisfying(BusinessException.class,
+                    exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.NO_DRAWABLE_CHARACTER_ITEM));
+            assertThat(characterInventoryRepository.findItemIdsByUserId(childId)).as("round %d", round)
+                .containsOnlyOnce(itemId);
+            assertThat(committedPoint(childId)).as("round %d", round).isEqualTo(price);
+            assertThat(histories(childId)).as("round %d", round).hasSize(1);
+        }
+    }
+
+    // 같은 멱등 키로 동시에 뽑으면 둘 다 같은 응답을 받고 지급과 차감은 한 번만 일어난다.
+    @Test
+    void 같은_키로_동시에_뽑으면_같은_응답을_받고_한_번만_차감한다() throws Exception {
+        long price = characterGachaProperties.getPrice();
+        for (int round = 0; round < ROUNDS; round++) {
+            Long childId = saveChildWithPoint(price * 2);
+            characterService.create(childId, "차근이");
+            saveItem();
+            String key = UUID.randomUUID().toString();
+
+            List<Outcome<CharacterGachaResponse>> outcomes = runConcurrently(
+                () -> characterService.draw(childId, key),
+                () -> characterService.draw(childId, key));
+
+            assertThat(outcomes).as("round %d", round).allSatisfy(outcome -> assertThat(outcome.error()).isNull());
+            assertThat(outcomes.get(1).value()).as("round %d", round).isEqualTo(outcomes.get(0).value());
+            assertThat(committedPoint(childId)).as("round %d", round).isEqualTo(price);
+            assertThat(histories(childId)).as("round %d", round).hasSize(1);
+            assertThat(characterInventoryRepository.findItemIdsByUserId(childId)).as("round %d", round)
+                .containsExactly(outcomes.get(0).value().itemId());
+        }
+    }
+
+    // 판매 중인 소품을 모두 뽑을 때까지 뽑으면 각 소품을 정확히 한 번씩 받고 판매 중지 소품은 받지 않는다.
+    // 그 뒤의 뽑기는 409 NO_DRAWABLE_CHARACTER_ITEM이며 잔액과 이력이 바뀌지 않는다.
+    // 빈 DB에서 단독 실행해도 의미가 있도록 판매 중 소품 3개와 판매 중지 소품 1개를 직접 만든다.
+    // 공유 DB에 다른 테스트가 남긴 판매 중 소품이 있으면 그것까지 뽑을 대상에 포함한다.
+    @Test
+    void 판매_중인_소품을_모두_뽑으면_더_뽑지_못하고_차감하지_않는다() {
+        long price = characterGachaProperties.getPrice();
+        List<Long> seededActiveIds = List.of(saveItem(), saveItem(), saveItem());
+        Long inactiveId = saveItem(false);
+        List<Long> activeIds = newTransaction().execute(status -> characterItemRepository.findByActiveTrueOrderByIdAsc().stream()
+            .map(CharacterItem::getId).toList());
+        assertThat(activeIds).containsAll(seededActiveIds).doesNotContain(inactiveId);
+        Long childId = saveChildWithPoint(price * activeIds.size() + price);
+        characterService.create(childId, "차근이");
+
+        for (int i = 0; i < activeIds.size(); i++) {
+            characterService.draw(childId, null);
+        }
+        assertThatThrownBy(() -> characterService.draw(childId, null))
+            .isInstanceOfSatisfying(BusinessException.class,
+                exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.NO_DRAWABLE_CHARACTER_ITEM));
+
+        assertThat(characterInventoryRepository.findItemIdsByUserId(childId))
+            .doesNotHaveDuplicates()
+            .containsExactlyInAnyOrderElementsOf(activeIds)
+            .containsAll(seededActiveIds)
+            .doesNotContain(inactiveId);
+        assertThat(committedPoint(childId)).isEqualTo(price);
+        assertThat(histories(childId)).hasSize(activeIds.size());
     }
 
     // 서로 다른 자녀들이 각자 다른 소품을 동시에 사도 데드락·오류 없이 모두 성공하고 각자 한 번씩만 차감된다.
@@ -409,8 +535,23 @@ class CharacterConcurrencyIntegrationTest extends MySqlIntegrationTest {
     }
 
     private Long saveItem() {
-        return newTransaction().execute(status -> characterItemRepository.save(
-            CharacterItem.create("노란 모자", "설명", null, PRICE, EquipSlot.HEAD)).getId());
+        return saveItem(true);
+    }
+
+    /** 공유 DB에 쌓인 다른 판매 중 소품을 모두 보유시켜, 이 자녀가 뽑을 수 있는 소품을 excludedItemId 하나로 만든다. */
+    private void ownAllActiveItemsExcept(Long userId, Long excludedItemId) {
+        newTransaction().executeWithoutResult(status -> characterItemRepository.findByActiveTrueOrderByIdAsc().stream()
+            .map(CharacterItem::getId)
+            .filter(id -> !id.equals(excludedItemId))
+            .forEach(id -> characterInventoryRepository.save(CharacterInventory.create(userId, id))));
+    }
+
+    private Long saveItem(boolean active) {
+        return newTransaction().execute(status -> {
+            CharacterItem item = CharacterItem.create("노란 모자", "설명", null, PRICE, EquipSlot.HEAD);
+            ReflectionTestUtils.setField(item, "active", active);
+            return characterItemRepository.save(item).getId();
+        });
     }
 
     private <T> List<Outcome<T>> runConcurrently(Callable<T> first, Callable<T> second) throws InterruptedException {

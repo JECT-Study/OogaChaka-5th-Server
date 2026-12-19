@@ -2,6 +2,7 @@ package com.ject.oogachaka.character.controller;
 
 import com.ject.oogachaka.character.dto.CharacterCreateResponse;
 import com.ject.oogachaka.character.dto.CharacterDetailResponse;
+import com.ject.oogachaka.character.dto.CharacterGachaResponse;
 import com.ject.oogachaka.character.dto.CharacterItemResponse;
 import com.ject.oogachaka.character.dto.CharacterNameRequest;
 import com.ject.oogachaka.character.dto.CharacterNameResponse;
@@ -15,12 +16,15 @@ import com.ject.oogachaka.global.response.ApiResponse;
 import com.ject.oogachaka.global.response.PageResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 
 /** CharacterController의 Swagger 문서. */
-@Tag(name = "캐릭터", description = "자녀 캐릭터, 소품 구매·인벤토리·장착")
+@Tag(name = "캐릭터", description = "자녀 캐릭터, 소품 구매·가챠·인벤토리·장착")
 public interface CharacterControllerDocs {
 
     @Operation(summary = "알 생성",
@@ -66,4 +70,18 @@ public interface CharacterControllerDocs {
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ResponseEntity<ApiResponse<CharacterPurchaseResponse>> purchase(@Parameter(hidden = true) Long userId, Long id,
                                                                      String idempotencyKey, CharacterPurchaseRequest request);
+
+    @Operation(summary = "소품 가챠 뽑기",
+        description = "판매 중이고 아직 보유하지 않은 소품 하나를 균등하게 뽑아 인벤토리에 넣고 설정한 가챠 가격(기본 100)을 차감한다. "
+            + "Location은 /api/v1/characters/me/inventory다. Idempotency-Key는 선택이며, 보내면 UUID여야 하고 "
+            + "같은 키의 재요청은 최초 결과를 돌려준다. 잘못된 키는 400 INVALID_REQUEST, 부모는 403 FORBIDDEN, "
+            + "캐릭터가 없으면 404 CHARACTER_NOT_FOUND, 뽑을 소품이 없으면 409 NO_DRAWABLE_CHARACTER_ITEM, "
+            + "포인트가 부족하면 409 INSUFFICIENT_POINTS다. 뽑기에 실패하면 포인트를 차감하지 않는다. 자동 장착과 경험치 변경은 하지 않는다.",
+        security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "201", description = "뽑기 성공",
+        headers = @Header(name = HttpHeaders.LOCATION, description = "뽑은 소품이 들어간 인벤토리. /api/v1/characters/me/inventory",
+            schema = @Schema(type = "string")))
+    ResponseEntity<ApiResponse<CharacterGachaResponse>> draw(@Parameter(hidden = true) Long userId,
+                                                              @Parameter(description = "선택. 재시도를 한 번만 처리하려면 UUID를 보낸다.")
+                                                              String idempotencyKey);
 }
