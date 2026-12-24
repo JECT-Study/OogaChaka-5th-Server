@@ -18,7 +18,7 @@ public record PointHistoryItemResponse(
         return new PointHistoryItemResponse(
             history.getId(),
             history.getAmount(),
-            history.getReason() == null ? null : history.getReason().name(),
+            history.getReasonCode(),
             history.getPointReferenceType() == null ? null : history.getPointReferenceType().name(),
             history.getPointReferenceId(),
             history.getAfterPoint(),
