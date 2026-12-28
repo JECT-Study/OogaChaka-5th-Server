@@ -44,6 +44,10 @@ class MissionSchemaProbeCommandTest {
         assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of())).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of("JAVA_TOOL_OPTIONS", "-Dexample=true")))
             .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of("SPRING_FLYWAY_LOCATIONS", "classpath:other")))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of("SPRING_FLYWAY_TABLE", "other_history")))
+            .isInstanceOf(IllegalStateException.class);
     }
 
     private MissionSchemaProbeCommand.Snapshot snapshot(boolean mission, Set<String> columns, boolean index,

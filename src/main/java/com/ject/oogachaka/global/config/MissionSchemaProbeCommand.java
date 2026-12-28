@@ -37,8 +37,17 @@ public final class MissionSchemaProbeCommand {
     }
 
     static String probe(Map<String, String> env) throws Exception {
+        Set<String> connectionOptions = Set.of("SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME",
+            "SPRING_DATASOURCE_PASSWORD", "SPRING_FLYWAY_URL", "SPRING_FLYWAY_USER", "SPRING_FLYWAY_PASSWORD",
+            "SPRING_FLYWAY_ENABLED", "SPRING_FLYWAY_OUT_OF_ORDER");
+        for (var entry : env.entrySet()) {
+            if ((entry.getKey().startsWith("SPRING_FLYWAY_") || entry.getKey().startsWith("SPRING_DATASOURCE_"))
+                && !entry.getValue().isBlank() && !connectionOptions.contains(entry.getKey())) {
+                throw new IllegalStateException("별도 프로브에서 지원하지 않는 연결·이관 설정");
+            }
+        }
         for (String key : Set.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "SPRING_APPLICATION_JSON",
-            "SPRING_DATASOURCE_JNDI_NAME", "SPRING_FLYWAY_TARGET")) {
+            "_JAVA_OPTIONS", "SPRING_CONFIG_LOCATION", "SPRING_CONFIG_ADDITIONAL_LOCATION")) {
             if (!env.getOrDefault(key, "").isBlank()) throw new IllegalStateException("설정 우선순위 미확인");
         }
         if (!env.getOrDefault("SPRING_FLYWAY_ENABLED", "true").equalsIgnoreCase("true")

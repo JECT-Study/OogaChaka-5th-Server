@@ -111,7 +111,8 @@ def precheck_image(state_path, project_dir, project, image):
             raise ValueError("불완전한 경계 표식")
 
 
-def audit_database(state_path, audit_path, runtime, project_dir, project, image, stopped_containers):
+def audit_database(state_path, audit_path, runtime, project_dir, project, image, stopped_containers,
+                   preflight=False, preflight_audit=None):
     precheck_image(state_path, project_dir, project, image)
     if database_fingerprint(runtime) is None:
         raise ValueError("실제 대상 확인이 가능한 명시적 설정 필요")
@@ -119,6 +120,8 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
     if docker(*compose, "config", "--images", "app").splitlines() != [image]:
         raise ValueError("감사와 앱 이미지 불일치")
     for container in set(stopped_containers):
+        if preflight:
+            raise ValueError("정지 전 감사에 정지 증명을 혼용할 수 없음")
         if docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", container) != "false no":
             raise ValueError("구버전 정지 및 자동 재시작 해제 미확인")
     name = "mission-schema-probe-" + uuid.uuid4().hex
@@ -142,23 +145,31 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
     prior = read_state(state_path)
     prior_account_unknown = prior is not None and prior.get("accountBoundary") is not False
     if (proof["accountV14"] or proof["accountV14Possible"] or prior_account_unknown) and docker("image", "inspect", "--format",
-            '{{index .Config.Labels "com.oogachaka.account-policy"}}', image) != "withdrawal-v1":
+            '{{index .Config.Labels "com.ject.oogachaka.account-policy"}}', image) != "withdrawal-v1":
         raise ValueError("대상 이미지의 계정 호환 미확인")
     if Path(state_path).exists():
         if prior is None or prior.get("epoch") not in ("pre-v13", "mission-policy-v1", CAPABILITY):
             raise ValueError("기존 경계 미확인")
         if proof["state"] != "complete":
             raise ValueError("이전 기동 시도 이후 첫 전환 재시도는 수동 복구 필요")
-    record = dict(proof, format=2, issuedAt=time.time(), image=image)
+        if prior.get("databaseFingerprint") != proof["databaseFingerprint"]:
+            raise ValueError("기존 경계와 실제 대상 DB 불일치")
+    if preflight_audit:
+        first = checked_audit(preflight_audit, runtime, image, quiesced=False)
+        fields = ("state", "databaseFingerprint", "configurationFingerprint", "accountV14", "accountV14Possible")
+        if any(first.get(field) != proof.get(field) for field in fields):
+            raise ValueError("정지 전후 대상 또는 이관 상태 변경")
+    record = dict(proof, format=2, issuedAt=time.time(), image=image, quiesced=not preflight)
     write_state(audit_path, record)
     return record
 
 
-def checked_audit(audit_path, runtime, image):
+def checked_audit(audit_path, runtime, image, quiesced=True):
     audit = read_state(audit_path)
     now = time.time()
     if (not audit or audit.get("format") != 2 or audit.get("image") != image
             or audit.get("configurationFingerprint") != database_fingerprint(runtime)
+            or audit.get("quiesced") is not quiesced
             or audit.get("state") not in ("fresh", "pre-v13", "complete")
             or not 0 <= now - audit.get("issuedAt", 0) <= 30):
         raise ValueError("직전 실제 DB 감사 필요")
@@ -190,7 +201,7 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
     account_required = audit["accountV14"] or (prior is not None and prior.get("accountBoundary") is not False)
     # 기동 뒤 감사가 V14 이전처럼 보여도 영속 경계를 낮추지 않는다. 탈퇴 기능 활성 설정과는 별개다.
     return not account_required or docker("image", "inspect", "--format",
-        '{{index .Config.Labels "com.oogachaka.account-policy"}}', image) == "withdrawal-v1"
+        '{{index .Config.Labels "com.ject.oogachaka.account-policy"}}', image) == "withdrawal-v1"
 
 
 def main():
@@ -203,13 +214,16 @@ def main():
     parser.add_argument("--project")
     parser.add_argument("--target-image")
     parser.add_argument("--stopped-container", action="append", default=[])
+    parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--preflight-audit")
     args = parser.parse_args()
     try:
         if args.mode == "precheck" and args.project_dir and args.project:
             precheck_image(args.state, args.project_dir, args.project, args.image)
             return 0
         if args.mode == "audit" and args.project_dir and args.project:
-            audit_database(args.state, args.audit, args.runtime, args.project_dir, args.project, args.image, args.stopped_container)
+            audit_database(args.state, args.audit, args.runtime, args.project_dir, args.project, args.image,
+                           args.stopped_container, args.preflight, args.preflight_audit)
             return 0
         if args.mode == "mark":
             mark_start(args.state, args.runtime, args.audit, args.image)

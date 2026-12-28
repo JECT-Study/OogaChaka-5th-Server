@@ -56,6 +56,8 @@ ACTIVATED=0
 PRESERVE_BACKUP=0
 LEGACY_CONTAINER=""
 LEGACY_RUNNING=false
+PREVIOUS_RESTART_NAME=""
+PREVIOUS_RESTART_RETRIES=""
 # 기존 사진이 볼륨에 모두 있을 때만 롤백 컨테이너에 볼륨을 연결한다.
 # 복사 전에 실패하면 사진이 기존 컨테이너 안에만 있으므로 그 컨테이너를 그대로 되살린다.
 MARKET_IMAGES_IN_VOLUME=0
@@ -321,12 +323,38 @@ quiesce_schema_container() {
     return "$result"
 }
 
+# 복귀를 허용한 경우에만 원래 정책 이름과 최대 재시도 횟수를 정확히 복원한다.
+remember_restart_policy() {
+    local record
+    record="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$1")" || return 1
+    if [[ ! "$record" =~ ^(no|always|unless-stopped|on-failure)[[:space:]]([0-9]+)$ ]]; then
+        return 1
+    fi
+    PREVIOUS_RESTART_NAME="${BASH_REMATCH[1]}"
+    PREVIOUS_RESTART_RETRIES="${BASH_REMATCH[2]}"
+    [ "$PREVIOUS_RESTART_NAME" = on-failure ] || [ "$PREVIOUS_RESTART_RETRIES" = 0 ]
+}
+
+restore_restart_policy() {
+    local policy="$PREVIOUS_RESTART_NAME" record
+    [ -n "$policy" ] || return 0
+    if [ "$policy" = on-failure ]; then
+        policy="$policy:$PREVIOUS_RESTART_RETRIES"
+    fi
+    docker update --restart="$policy" "$APP_CONTAINER" >/dev/null || return 1
+    record="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$APP_CONTAINER")" || return 1
+    [ "$record" = "$PREVIOUS_RESTART_NAME $PREVIOUS_RESTART_RETRIES" ]
+}
+
 audit_schema_database() {
-    local current
+    local current mode="${1:-transition}"
     local -a containers=()
     current="$(find_app_container)" || return 1
     [ -z "$current" ] || containers+=(--stopped-container "$current")
     [ -z "$LEGACY_CONTAINER" ] || containers+=(--stopped-container "$LEGACY_CONTAINER")
+    if [ "$mode" = transition ]; then
+        containers+=(--preflight-audit "$STAGE/schema-preflight.json")
+    fi
     python3 "$SCHEMA_GUARD" audit --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
         --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE" "${containers[@]}"
 }
@@ -340,7 +368,7 @@ rollback_schema_is_compatible() {
         previous_image="$(docker compose -p app --project-directory "$DEST" config --images app)" || return 1
     fi
     stop_schema_incompatible_apps || return 1
-    audit_schema_database || return 1
+    audit_schema_database rollback || return 1
     python3 "$SCHEMA_GUARD" allow-rollback --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
         --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image" --target-image "$IMAGE"
 }
@@ -389,6 +417,9 @@ rollback() {
             restore_failed=1
         fi
 
+        if [ "$restore_failed" = 0 ]; then
+            restore_restart_policy || restore_failed=1
+        fi
         if [ "$restore_failed" = 0 ]; then
             PRESERVE_BACKUP=0
             echo "[deploy] 이전 배포 상태를 복구했습니다." >&2
@@ -447,9 +478,14 @@ if [ -n "$current_container" ]; then
     fi
 fi
 
-# 이미지·미상 표식 거절은 기존 앱을 멈추기 전에 마친다. DB 감사는 정지 검증 후 별도로 한다.
+# 후보 이미지와 실제 주입 설정으로 읽기 전용 접속·대상·이관 상태까지 기존 앱 변경 전에 확인한다.
 python3 "$SCHEMA_GUARD" precheck --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
     --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE"
+python3 "$SCHEMA_GUARD" audit --preflight --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-preflight.json" \
+    --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE"
+if [ -n "$current_container" ]; then
+    remember_restart_policy "$current_container"
+fi
 
 ACTIVATED=1
 PRESERVE_BACKUP=1

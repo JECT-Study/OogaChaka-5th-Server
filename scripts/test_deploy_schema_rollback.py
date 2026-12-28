@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("PR34_SOURCE_ROOT", Path(__file__).resolve().parents[1]))
 CAPABILITY = "mission-policy-v2"
 REPOSITORY = "000000000000.dkr.ecr.us-east-1.amazonaws.com/fixture"
 IMAGE = REPOSITORY + "@sha256:" + "a" * 64
@@ -19,7 +19,7 @@ FAKE = r'''
 import hashlib,json,os,pathlib,signal,subprocess,sys
 root=pathlib.Path(os.environ['FIXTURE_ROOT']);command=pathlib.Path(sys.argv[0]).name;args=sys.argv[1:]
 with (root/'calls.jsonl').open('a') as stream:stream.write(json.dumps([command,args])+'\n')
-mode=os.environ['FAILURE_MODE'];policy=root/'policy';running=root/'running'
+mode=os.environ['FAILURE_MODE'];policy=root/'policy';running=root/'running';retries=root/'retries'
 if command=='aws':print(os.environ['RUNTIME'] if 'get-parameter' in args else 'fixture-only')
 elif command=='curl':print('200',end='')
 elif command=='python3':
@@ -35,25 +35,34 @@ elif command=='docker':
             fmt=args[args.index('--format')+1];target=args[-1]==os.environ['TARGET_IMAGE']
             if fmt=='{{.Id}}':print('sha256:'+('a' if target else 'b')*64)
             elif 'RepoDigests' in fmt:print(json.dumps([args[-1]]))
-            elif 'account-policy' in fmt:print(os.environ.get('TARGET_ACCOUNT_CAPABILITY','') if target else os.environ.get('PREVIOUS_ACCOUNT_CAPABILITY',''))
-            else:print(os.environ.get('PREVIOUS_CAPABILITY','') if not target else os.environ['TARGET_CAPABILITY'])
+            else:
+                import re
+                match=re.fullmatch(r'\{\{index \.Config\.Labels "([^"]+)"\}\}',fmt)
+                if not match:sys.exit(2)
+                labels=json.loads(os.environ['TARGET_LABELS' if target else 'PREVIOUS_LABELS'])
+                print(labels.get(match.group(1),''))
     elif args and args[0]=='inspect':
         fmt=args[args.index('--format')+1]
         if 'com.docker.compose.project' in fmt:print(os.environ.get('CONTAINER_OWNER','app/app'))
         elif '.Image' in fmt:print(os.environ['PREVIOUS_IMAGE'])
         elif '.Mounts' in fmt:print('mounted')
+        elif 'MaximumRetryCount' in fmt:print(policy.read_text()+' '+retries.read_text())
         elif '.State.Running' in fmt and 'RestartPolicy' in fmt:print(running.read_text()+' '+policy.read_text())
         elif 'RestartPolicy' in fmt:print(policy.read_text())
         elif '.State.Running' in fmt:print(running.read_text())
     elif args and args[0]=='update':
-        if os.environ.get('POLICY_CHANGE_IGNORED')!='1':policy.write_text('no')
+        if os.environ.get('POLICY_CHANGE_IGNORED')!='1':
+            value=next(a.split('=',1)[1] for a in args if a.startswith('--restart='))
+            name,_,count=value.partition(':');policy.write_text(name);retries.write_text(count or '0')
     elif args and args[0]=='stop':running.write_text('false')
     elif args and args[0]=='compose':
         if '--images' in args:
             directory=args[args.index('--project-directory')+1]
             print(os.environ['PREVIOUS_IMAGE'] if pathlib.Path(directory)==root/'app' else os.environ['TARGET_IMAGE'])
         if 'run' in args:
+            if os.environ.get('PROBE_FAILURE')=='1':sys.exit(1)
             state=os.environ['DB_STATE']
+            if running.read_text()=='false':state=os.environ.get('AFTER_STOP_DB_STATE',state)
             if (root/'starts').exists():state=os.environ.get('AFTER_BOOT_DB_STATE','partial')
             if state not in ('fresh','pre-v13','complete'):sys.exit(1)
             url='jdbc:mysql://db.invalid/example';configuration=hashlib.sha256('\0'.join([url,'fixture',url,'fixture']).encode()).hexdigest()
@@ -62,7 +71,7 @@ elif command=='docker':
                 'configurationFingerprint':configuration,'accountV14':os.environ.get('ACCOUNT_V14')=='1','accountV14Possible':os.environ.get('ACCOUNT_POSSIBLE')=='1' or os.environ.get('ACCOUNT_V14')=='1'}))
         if 'up' in args:
             path=root/'starts';count=int(path.read_text())+1 if path.exists() else 1;path.write_text(str(count))
-            running.write_text('true');policy.write_text('unless-stopped')
+            running.write_text('true');policy.write_text('unless-stopped');retries.write_text('0')
             if count==1 and mode not in ('before-migration','success'):
                 if mode in ('INT','TERM'):os.kill(os.getppid(),getattr(signal,'SIG'+mode))
                 sys.exit(1)
@@ -85,19 +94,39 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         script=re.sub(r'^DEST=.*$', 'DEST="'+str(dest)+'"',script,flags=re.MULTILINE);(root/'deploy.sh').write_text(script)
         previous=REPOSITORY+'@sha256:'+'b'*64
         (dest/'docker-compose.yml').write_text('services: {}\n');(dest/'.env').write_text('APP_IMAGE='+previous+'\n')
-        (dest/'.env.runtime').write_text(RUNTIME);(root/'policy').write_text('unless-stopped');(root/'running').write_text('true')
+        (dest/'.env.runtime').write_text(RUNTIME);(root/'running').write_text('true')
         # CI·사용자 인증 환경을 상속하지 않는다. 외부 명령은 가짜 바이너리와 기본 파일 도구로 제한한다.
         env={'PATH':str(binaries)+os.pathsep+'/usr/bin:/bin','HOME':str(root),'TMPDIR':str(root),
              'FIXTURE_ROOT':str(root),'FAILURE_MODE':'ERR','PREVIOUS_CAPABILITY':'','PREVIOUS_IMAGE':previous,
              'REAL_PYTHON':sys.executable,'APP_PROFILE':'dev','TARGET_IMAGE':IMAGE,'TARGET_CAPABILITY':CAPABILITY,
              'DB_STATE':'pre-v13','RUNTIME':RUNTIME}
         env.update(options)
+        (root/'policy').write_text(env.get('ORIGINAL_POLICY','unless-stopped'))
+        (root/'retries').write_text(env.get('ORIGINAL_RETRIES','0'))
+        # 실제 이미지 계약을 독립 상수로 명시한다. 제품 가드의 조회 키나 부분 문자열에서 유도하지 않는다.
+        target_labels={'com.oogachaka.mission-schema':env['TARGET_CAPABILITY']}
+        previous_labels={'com.oogachaka.mission-schema':env['PREVIOUS_CAPABILITY']}
+        if env.get('TARGET_ACCOUNT_CAPABILITY'):
+            target_labels[env.get('TARGET_ACCOUNT_KEY','com.ject.oogachaka.account-policy')]=env['TARGET_ACCOUNT_CAPABILITY']
+        if env.get('PREVIOUS_ACCOUNT_CAPABILITY'):
+            previous_labels[env.get('PREVIOUS_ACCOUNT_KEY','com.ject.oogachaka.account-policy')]=env['PREVIOUS_ACCOUNT_CAPABILITY']
+        env['TARGET_LABELS']=json.dumps(target_labels)
+        env['PREVIOUS_LABELS']=json.dumps(previous_labels)
         return root,env
 
     def deploy(self,root,env):
         result=subprocess.run(['bash',str(root/'deploy.sh'),IMAGE],env=env,capture_output=True,text=True,timeout=25)
         calls=[json.loads(line) for line in (root/'calls.jsonl').read_text().splitlines()]
         starts=[a for c,a in calls if c=='docker' and a and a[0]=='compose' and 'up' in a]
+        if os.environ.get('PR34_MOCK_RESULTS'):
+            output=Path(os.environ['PR34_MOCK_RESULTS']);output.mkdir(parents=True,exist_ok=True)
+            number=len(list(output.glob('case-*.json')))+1
+            record={'case':self.id(),'options':{k:v for k,v in env.items() if k in ('DB_STATE','AFTER_STOP_DB_STATE',
+                'AFTER_BOOT_DB_STATE','FAILURE_MODE','TARGET_LABELS','PREVIOUS_LABELS','ORIGINAL_POLICY','ORIGINAL_RETRIES',
+                'PROBE_FAILURE','TARGET_MISMATCH')},'returnCode':result.returncode,'calls':calls,
+                'stdout':result.stdout,'stderr':result.stderr,'running':(root/'running').read_text(),
+                'restartName':(root/'policy').read_text(),'maximumRetryCount':(root/'retries').read_text()}
+            (output/('case-%03d.json'%number)).write_text(json.dumps(record,ensure_ascii=False,indent=2))
         return result,calls,starts
 
     # 이미지 식별·호환과 미상 표식은 기존 앱을 멈추기 전에 거절한다.
@@ -116,8 +145,9 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
             root,env=self.fixture(DB_STATE=state,FAILURE_MODE='success');result,calls,starts=self.deploy(root,env)
             self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
             stopped=next(i for i,(c,a) in enumerate(calls) if c=='docker' and a and a[0]=='stop')
-            audit=next(i for i,(c,a) in enumerate(calls) if c=='docker' and 'run' in a)
-            self.assertLess(stopped,audit)
+            audits=[i for i,(c,a) in enumerate(calls) if c=='docker' and 'run' in a]
+            self.assertGreaterEqual(len(audits),2)
+            self.assertLess(audits[0],stopped);self.assertLess(stopped,audits[1])
             record=json.loads((root/'app/.mission-schema-state.json').read_text());self.assertEqual(record['epoch'],CAPABILITY)
 
     # 실제 이관 전 실패만 구버전 복귀를 허용하고 감사 부재나 대상 불일치는 기동하지 않는다.
@@ -131,6 +161,38 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         for options in [{'DB_STATE':'partial'},{'DB_STATE':'v13-only'},{'POLICY_CHANGE_IGNORED':'1'},{'CONTAINER_OWNER':'legacy/manual','DB_STATE':'partial'}]:
             root,env=self.fixture(**options);result,_,starts=self.deploy(root,env)
             self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+
+    # 누락·미지원·접속 실패와 V13 단독은 정지·정책 변경 전에 차단한다. 프로브 자체 입력 검사는 별도 시험한다.
+    def test_read_only_preflight_failure_preserves_existing_app(self):
+        cases=[{'RUNTIME':RUNTIME.replace('SPRING_FLYWAY_USER=fixture\n','')},
+               {'PROBE_FAILURE':'1'}, {'DB_STATE':'v13-only'}, {'TARGET_MISMATCH':'1'}]
+        for options in cases:
+            with self.subTest(options=options):
+                root,env=self.fixture(ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7',**options)
+                result,calls,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+                self.assertFalse(any(c=='docker' and a and a[0] in ('update','stop') for c,a in calls))
+                self.assertEqual((root/'policy').read_text(),'on-failure');self.assertEqual((root/'retries').read_text(),'7')
+                self.assertEqual((root/'running').read_text(),'true')
+
+    # 두 감사 사이 상태가 달라지면 이관용 앱은 시작하지 않고 미확인 복귀도 차단한다.
+    def test_state_change_between_preflight_and_migration_blocks(self):
+        root,env=self.fixture(AFTER_STOP_DB_STATE='v13-only')
+        result,_,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+        self.assertEqual((root/'policy').read_text(),'no');self.assertEqual((root/'running').read_text(),'false')
+
+    # 허용 복귀에만 기존 정책과 최대 재시도 횟수를 정확히 되돌린다.
+    def test_restart_policy_restored_only_for_allowed_rollback(self):
+        for allowed in [True,False]:
+            root,env=self.fixture(DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',ACCOUNT_V14='1',
+                TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_CAPABILITY=CAPABILITY,
+                PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1' if allowed else '',
+                ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7')
+            result,_,starts=self.deploy(root,env)
+            self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),2 if allowed else 1)
+            self.assertEqual((root/'policy').read_text(),'on-failure' if allowed else 'no')
+            self.assertEqual((root/'retries').read_text(),'7' if allowed else '0')
 
     # ERR·INT·TERM과 기동 직전 신호 뒤에는 중단 표식을 남겨 자동 첫 전환을 반복하지 않는다.
     def test_interruption_and_subsequent_attempt_are_blocked(self):
@@ -158,6 +220,22 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
             PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',ACCOUNT_WITHDRAWAL_ENABLED='false')
         result,_,starts=self.deploy(root,env);self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),2)
         self.assertTrue(json.loads((root/'app/.mission-schema-state.json').read_text())['accountBoundary'])
+
+    # V14 포함 대상의 누락·오기 키·잘못된 값은 이미지 정보로 판별해 기존 앱을 멈추기 전에 거절한다.
+    def test_account_image_contract_rejects_before_quiescence(self):
+        for key,value in [('com.ject.oogachaka.account-policy',''),('com.oogachaka.account-policy','withdrawal-v1'),('com.ject.oogachaka.account-policy','wrong-policy')]:
+            with self.subTest(key=key,value=value):
+                root,env=self.fixture(DB_STATE='complete',ACCOUNT_POSSIBLE='1',TARGET_ACCOUNT_KEY=key,TARGET_ACCOUNT_CAPABILITY=value)
+                result,calls,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+                self.assertFalse(any(c=='docker' and a and a[0]=='stop' for c,a in calls))
+
+    # 복구 대상에 오기 키만 있어도 허용하지 않으며 원래 실행 기록은 유지한다.
+    def test_misspelled_previous_label_is_not_an_alias(self):
+        root,env=self.fixture(DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',ACCOUNT_V14='1',
+            TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_CAPABILITY=CAPABILITY,
+            PREVIOUS_ACCOUNT_KEY='com.oogachaka.account-policy',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1')
+        _,_,starts=self.deploy(root,env);self.assertEqual(len(starts),1)
 
     # 구버전 묶음이나 잘못된 대상 이미지 라벨은 최초 앱 중단 전에 막는다.
     def test_wrong_mission_label_blocks_before_quiescence(self):
