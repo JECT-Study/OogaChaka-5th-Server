@@ -34,6 +34,7 @@ jobs:
           bash -n post-deploy.sh
           python3 scripts/test_image_cleanup.py
           python3 scripts/test_post_deploy.py
+          python3 scripts/test_deploy_schema_rollback.py
 
       - name: Test and build executable JAR
         run: bash ./gradlew --no-daemon clean test bootJar

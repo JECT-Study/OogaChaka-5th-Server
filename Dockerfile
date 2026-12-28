@@ -1,7 +1,7 @@
 FROM eclipse-temurin:17-jre-jammy
 
 # 논리 삭제·담당 부모·조건 버전을 함께 이해하는 이미지에만 선언한다.
-LABEL com.oogachaka.mission-schema="mission-policy-v1"
+LABEL com.oogachaka.mission-schema="mission-policy-v2"
 
 WORKDIR /app
 

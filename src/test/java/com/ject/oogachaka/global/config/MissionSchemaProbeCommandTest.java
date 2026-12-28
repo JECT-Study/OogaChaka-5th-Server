@@ -1,0 +1,68 @@
+package com.ject.oogachaka.global.config;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.Map;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+
+/** JDBC·Flyway를 실행하지 않고 읽기 전용 감사 결과의 허용 상태 분류만 검사한다. */
+class MissionSchemaProbeCommandTest {
+    // 빈 DB와 정책 컬럼·기록이 없는 기존 DB만 정상 첫 전환 후보가 된다.
+    @Test
+    void 검증된_새_DB와_이관_이전만_첫_전환을_허용한다() {
+        assertThat(MissionSchemaProbeCommand.classify(snapshot(false, Set.of(), false, Map.of(), false, false, false, true)))
+            .isEqualTo("fresh");
+        assertThat(MissionSchemaProbeCommand.classify(snapshot(true, Set.of(), false,
+            Map.of("12", new MissionSchemaProbeCommand.Applied(12, "V12__approved.sql")), false, false, false, true)))
+            .isEqualTo("pre-v13");
+    }
+
+    // V13 선적용·부분 DDL·실패·체크섬 불일치·V14 먼저 적용은 자동 0 전환으로 우회하지 못한다.
+    @Test
+    void 부분_선적용과_확인_불가는_차단한다() {
+        assertBlocked(snapshot(true, Set.of("category"), false, Map.of(), false, false, false, true));
+        assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true,
+            Map.of("13", v13()), false, false, false, true));
+        assertBlocked(snapshot(true, Set.of(), false, Map.of("14", new MissionSchemaProbeCommand.Applied(14, "V14__other.sql")), false, false, false, true));
+        assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true, completed(), true, true, false, true));
+        assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true, completed(), false, true, false, false));
+        assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true, completed(), false, true, true, true));
+    }
+
+    // 완료된 동일 이관의 정상 재기동은 기존 양수를 다시 초기화하는 SQL 실행 없이 허용한다.
+    @Test
+    void 정상_완료_재기동은_값_초기화_없이_허용한다() {
+        assertThat(MissionSchemaProbeCommand.classify(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS,
+            true, completed(), false, true, false, true))).isEqualTo("complete");
+    }
+
+    // 높은 우선순위의 설정이나 연결 정보 누락은 DB 접속을 시도하기 전 거절한다.
+    @Test
+    void 실제_설정을_입증할_수_없으면_접속하지_않는다() {
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of())).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of("JAVA_TOOL_OPTIONS", "-Dexample=true")))
+            .isInstanceOf(IllegalStateException.class);
+    }
+
+    private MissionSchemaProbeCommand.Snapshot snapshot(boolean mission, Set<String> columns, boolean index,
+            Map<String, MissionSchemaProbeCommand.Applied> applied, boolean failed, boolean version,
+            boolean invalid, boolean checksums) {
+        return new MissionSchemaProbeCommand.Snapshot(mission, mission, columns, index, applied, failed,
+            version, version, invalid, checksums);
+    }
+
+    private Map<String, MissionSchemaProbeCommand.Applied> completed() {
+        return Map.of("13", v13(), "13.1", new MissionSchemaProbeCommand.Applied(14,
+            "V13_1__add_mission_condition_version.sql"));
+    }
+
+    private MissionSchemaProbeCommand.Applied v13() {
+        return new MissionSchemaProbeCommand.Applied(13, "V13__add_mission_policy_and_soft_delete.sql");
+    }
+
+    private void assertBlocked(MissionSchemaProbeCommand.Snapshot snapshot) {
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.classify(snapshot)).isInstanceOf(IllegalStateException.class);
+    }
+}

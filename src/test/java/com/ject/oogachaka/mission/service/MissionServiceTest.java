@@ -532,6 +532,31 @@ class MissionServiceTest {
         verifyNoInteractions(missionRepository, historyRepository, imageService, events, pointService, characterService);
     }
 
+    // 정상 첫 전환의 미수정 TODO·반려 미션은 두 경로 모두 버전 없는 기존 요청을 계속 받는다.
+    @ParameterizedTest
+    @CsvSource({"false,false", "false,true", "true,false", "true,true"})
+    void 미수정_기존_미션은_버전_없는_두_사진_경로를_유지한다(boolean rejected, boolean upload) {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        Mission mission = todoMission(MISSION);
+        if (rejected) {
+            mission.requestCompletion();
+            mission.rejectCompletion();
+        }
+        stubLockedMission(mission);
+        if (upload) {
+            MultipartFile file = mock(MultipartFile.class);
+            when(imageService.store(CHILD, file)).thenReturn("legacy-proof");
+            service.requestCompletion(CHILD, MISSION, new MissionCompletionUploadRequest(null), file);
+            verify(imageService).store(CHILD, file);
+        } else {
+            service.requestCompletion(CHILD, MISSION, PROOF);
+            verifyNoInteractions(imageService);
+        }
+        assertThat(mission.getConditionVersion()).isZero();
+        assertThat(mission.getStatus()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
+        verifyNoInteractions(pointService, characterService);
+    }
+
     // 잠금 뒤 버전이 다르거나 빠지면 두 인증 경로 모두 사진·상태·이력·알림·지급 전에 중단한다.
     @Test
     void 수정된_조건의_누락과_옛_버전은_부작용_없이_거절한다() {

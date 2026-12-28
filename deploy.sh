@@ -306,10 +306,29 @@ stop_schema_incompatible_apps() {
                 continue
             fi
         fi
-        docker update --restart=no "$container" >/dev/null || result=1
-        docker stop "$container" >/dev/null || result=1
+        quiesce_schema_container "$container" || result=1
     done
     return "$result"
+}
+
+# 이 스크립트의 대상 앱을 이관 전에 멈추고 보관 컨테이너의 재시작 정책도 실제 값으로 확인한다.
+quiesce_schema_container() {
+    local container="$1" result=0
+    docker update --restart=no "$container" >/dev/null || result=1
+    [ "$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}}' "$container")" = no ] || result=1
+    docker stop "$container" >/dev/null || result=1
+    [ "$(docker inspect --format '{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}' "$container")" = 'false no' ] || result=1
+    return "$result"
+}
+
+audit_schema_database() {
+    local current
+    local -a containers=()
+    current="$(find_app_container)" || return 1
+    [ -z "$current" ] || containers+=(--stopped-container "$current")
+    [ -z "$LEGACY_CONTAINER" ] || containers+=(--stopped-container "$LEGACY_CONTAINER")
+    python3 "$SCHEMA_GUARD" audit --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+        --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE" "${containers[@]}"
 }
 
 rollback_schema_is_compatible() {
@@ -320,8 +339,10 @@ rollback_schema_is_compatible() {
         prepare_rollback_image || return 1
         previous_image="$(docker compose -p app --project-directory "$DEST" config --images app)" || return 1
     fi
-    python3 "$SCHEMA_GUARD" allow-rollback --state "$MISSION_SCHEMA_STATE" \
-        --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image"
+    stop_schema_incompatible_apps || return 1
+    audit_schema_database || return 1
+    python3 "$SCHEMA_GUARD" allow-rollback --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+        --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image" --target-image "$IMAGE"
 }
 
 rollback() {
@@ -333,7 +354,7 @@ rollback() {
         PRESERVE_BACKUP=1
         restore_failed=0
 
-        echo "[deploy] 실패: 이전 실행 설정으로 복구합니다." >&2
+        echo "[deploy] 실패: 실행 설정을 복원하고 실제 DB·이미지 확인 뒤 재기동 여부를 결정합니다." >&2
 
         for file in docker-compose.yml "$MARKET_IMAGE_OVERRIDE" .env .env.runtime; do
             if [ -f "$BACKUP/$file" ]; then
@@ -426,8 +447,16 @@ if [ -n "$current_container" ]; then
     fi
 fi
 
+# 이미지·미상 표식 거절은 기존 앱을 멈추기 전에 마친다. DB 감사는 정지 검증 후 별도로 한다.
+python3 "$SCHEMA_GUARD" precheck --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+    --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE"
+
 ACTIVATED=1
 PRESERVE_BACKUP=1
+# 어떤 앱 기동이나 이관보다 먼저 구버전의 자동 재시작 해제와 정지를 검증한다.
+if [ -n "$current_container" ]; then
+    quiesce_schema_container "$current_container"
+fi
 
 for file in docker-compose.yml .env .env.runtime; do
     install -m 600 "$STAGE/$file" "$DEST/$file"
@@ -452,7 +481,9 @@ fi
 MARKET_IMAGES_IN_VOLUME=1
 
 # 신호가 이 직후 도착해도 구버전으로 복귀하지 않도록 기동 전에 영속 표식을 확정한다.
-python3 "$SCHEMA_GUARD" mark --state "$MISSION_SCHEMA_STATE" --runtime "$STAGE/.env.runtime"
+audit_schema_database
+python3 "$SCHEMA_GUARD" mark --state "$MISSION_SCHEMA_STATE" --runtime "$STAGE/.env.runtime" \
+    --audit "$STAGE/schema-audit.json" --image "$IMAGE"
 echo "[deploy] 컨테이너 갱신"
 docker compose -p "$APP_PROJECT" --project-directory "$DEST" up -d --no-deps app
 

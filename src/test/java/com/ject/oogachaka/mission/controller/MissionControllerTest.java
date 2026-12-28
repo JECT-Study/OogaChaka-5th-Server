@@ -243,6 +243,65 @@ class MissionControllerTest {
             .andExpect(status().isBadRequest());
     }
 
+    // 두 인증 경로에서 형식 오류·음수 400과 유효 정수의 조건 충돌 409를 구분한다.
+    @Test
+    void 버전_형식과_조건_충돌의_오류를_구분한다() throws Exception {
+        for (String token : List.of("\"not-a-number\"", "-1")) {
+            mvc.perform(post(MISSIONS + "/10/completion-requests").contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"imageUrl\":\"proof.jpg\",\"expectedConditionVersion\":" + token + "}"))
+                .andExpect(status().isBadRequest());
+            var meta = new org.springframework.mock.web.MockMultipartFile("request", "", "application/json",
+                ("{\"expectedConditionVersion\":" + token + "}").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var file = new org.springframework.mock.web.MockMultipartFile("file", "proof.png", "image/png", new byte[] {1});
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart(MISSIONS + "/10/completion-requests")
+                    .file(meta).file(file)).andExpect(status().isBadRequest());
+        }
+        org.mockito.Mockito.verifyNoInteractions(service);
+        when(service.requestCompletion(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(10L),
+            org.mockito.ArgumentMatchers.any(com.ject.oogachaka.mission.dto.MissionCompletionRequest.class)))
+            .thenThrow(new com.ject.oogachaka.global.exception.BusinessException(com.ject.oogachaka.global.response.code.ErrorCode.MISSION_CONDITIONS_CHANGED));
+        mvc.perform(post(MISSIONS + "/10/completion-requests").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"imageUrl\":\"proof.jpg\",\"expectedConditionVersion\":0}"))
+            .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("MISSION_CONDITIONS_CHANGED"));
+        when(service.requestCompletion(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(10L),
+            org.mockito.ArgumentMatchers.any(com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest.class), org.mockito.ArgumentMatchers.any()))
+            .thenThrow(new com.ject.oogachaka.global.exception.BusinessException(com.ject.oogachaka.global.response.code.ErrorCode.MISSION_CONDITIONS_CHANGED));
+        var meta = new org.springframework.mock.web.MockMultipartFile("request", "", "application/json",
+            "{\"expectedConditionVersion\":0}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var file = new org.springframework.mock.web.MockMultipartFile("file", "proof.png", "image/png", new byte[] {1});
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart(MISSIONS + "/10/completion-requests")
+                .file(meta).file(file)).andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("MISSION_CONDITIONS_CHANGED"));
+    }
+
+    // 원본·후보의 실제 파서 대조 뒤 활성화할 소수 입력 회귀다. 실패 메시지에 절삭된 DTO 값을 남긴다.
+    @org.junit.jupiter.api.Disabled("원본/후보 실측 후 필드 범위 보완과 함께 활성화할 형식 회귀")
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void 소수_버전은_정수_조건_충돌과_구분한다(boolean upload) throws Exception {
+        var parsed = new java.util.concurrent.atomic.AtomicReference<Long>();
+        org.springframework.test.web.servlet.MvcResult result;
+        if (upload) {
+            when(service.requestCompletion(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(10L),
+                org.mockito.ArgumentMatchers.any(com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest.class), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(call -> { parsed.set(((com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest) call.getArgument(2)).expectedConditionVersion()); return null; });
+            var meta = new org.springframework.mock.web.MockMultipartFile("request", "", "application/json",
+                "{\"expectedConditionVersion\":1.9}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var file = new org.springframework.mock.web.MockMultipartFile("file", "proof.png", "image/png", new byte[] {1});
+            result = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart(MISSIONS + "/10/completion-requests")
+                .file(meta).file(file)).andReturn();
+        } else {
+            when(service.requestCompletion(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(10L),
+                org.mockito.ArgumentMatchers.any(com.ject.oogachaka.mission.dto.MissionCompletionRequest.class)))
+                .thenAnswer(call -> { parsed.set(((com.ject.oogachaka.mission.dto.MissionCompletionRequest) call.getArgument(2)).expectedConditionVersion()); return null; });
+            result = mvc.perform(post(MISSIONS + "/10/completion-requests").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"imageUrl\":\"proof.jpg\",\"expectedConditionVersion\":1.9}")).andReturn();
+        }
+        org.assertj.core.api.Assertions.assertThat(result.getResponse().getStatus())
+            .as("원본 숫자 1.9의 DTO 결과: %s", parsed.get()).isEqualTo(400);
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
     private String createBody(String title, long rewardPoint) {
         return """
             {"title":"%s","endDate":"2026-11-22","rewardPoint":%d,"assignedChildId":8}

@@ -1,4 +1,4 @@
-"""미션 스키마 경계를 넘은 배포의 이전 이미지 재기동을 보수적으로 판단한다."""
+"""실제 대상 DB의 읽기 전용 감사 없이는 첫 이관과 자동 복귀를 허용하지 않는다."""
 import argparse
 import hashlib
 import json
@@ -8,8 +8,10 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
+import uuid
 
-CAPABILITY = "mission-policy-v1"
+CAPABILITY = "mission-policy-v2"
 LABEL = "com.oogachaka.mission-schema"
 
 
@@ -20,11 +22,11 @@ def database_fingerprint(runtime):
             key, separator, value = line.partition("=")
             if separator:
                 values[key.strip()] = value.strip().strip("\"'")
-        datasource = values.get("SPRING_DATASOURCE_URL")
-        flyway = values.get("SPRING_FLYWAY_URL", datasource)
-        if not datasource or not flyway:
+        keys = ("SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_FLYWAY_URL", "SPRING_FLYWAY_USER")
+        values.setdefault("SPRING_FLYWAY_URL", values.get("SPRING_DATASOURCE_URL"))
+        if any(not values.get(key) for key in keys):
             return None
-        return hashlib.sha256(json.dumps([datasource, flyway]).encode()).hexdigest()
+        return hashlib.sha256("\0".join(values[key] for key in keys).encode()).hexdigest()
     except (OSError, UnicodeError):
         return None
 
@@ -36,20 +38,13 @@ def read_state(path):
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
             return None
         state = json.loads(path.read_text())
-        if not isinstance(state, dict) or state.get("format") != 1:
-            return None
-        return state
+        return state if isinstance(state, dict) and state.get("format") in (1, 2) else None
     except (OSError, ValueError):
         return None
 
 
-def mark_start(path, runtime):
+def write_state(path, record):
     path = Path(path)
-    state = read_state(path)
-    if path.exists() and (state is None or state.get("epoch") not in ("pre-v13", CAPABILITY)):
-        raise ValueError("스키마 상태를 확인할 수 없어 새 앱 기동을 차단합니다.")
-    record = {"format": 1, "epoch": CAPABILITY, "databaseFingerprint": database_fingerprint(runtime)}
-    # 파일과 디렉터리를 동기화한 뒤에만 앱 기동을 허용한다. 복귀 때 이 표식을 지우거나 낮추지 않는다.
     descriptor, temporary = tempfile.mkstemp(prefix=".schema-state-", dir=path.parent)
     try:
         with os.fdopen(descriptor, "w") as stream:
@@ -68,46 +63,163 @@ def mark_start(path, runtime):
             os.unlink(temporary)
 
 
-def rollback_allowed(path, runtime, previous_runtime, image):
-    state = read_state(path)
-    current = database_fingerprint(runtime)
-    previous = database_fingerprint(previous_runtime)
-    # 사전에 DB 대조로 증명해 보관한 기준만 인정한다. 파일 부재를 이관 전으로 해석하지 않는다.
-    if (state and state.get("epoch") == "pre-v13" and current is not None
-            and current == previous == state.get("databaseFingerprint")):
-        return True
-    if state and state.get("epoch") not in ("pre-v13", CAPABILITY):
+def docker(*args):
+    result = subprocess.run(["docker", *args], capture_output=True, text=True, timeout=60, check=False)
+    if result.returncode:
+        raise ValueError("Docker 조회 또는 읽기 전용 감사 실패")
+    return result.stdout.strip()
+
+
+def immutable(image):
+    return re.fullmatch(r"(?:sha256:[0-9a-f]{64}|[^@\s]+@sha256:[0-9a-f]{64})", image) is not None
+
+
+def trusted_image(image, target_image):
+    # 배포 입력은 승인된 파이프라인의 ECR digest여야 한다. 같은 앱 저장소의 실제 RepoDigest도 확인한다.
+    if not immutable(image) or "@sha256:" not in target_image:
         return False
-    # 검사한 이미지와 실제 재기동할 이미지가 달라지지 않도록 가변 태그를 허용하지 않는다.
-    if not re.fullmatch(r"(?:sha256:[0-9a-f]{64}|[^@\s]+@sha256:[0-9a-f]{64})", image):
+    repository = target_image.split("@", 1)[0]
+    if not re.fullmatch(r"[0-9]{12}\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(?:\.cn)?/[^@\s]+", repository):
         return False
+    identity = docker("image", "inspect", "--format", "{{.Id}}", image)
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", identity):
+        return False
+    digests = json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}", image))
+    if not isinstance(digests, list):
+        return False
+    accepted = [value for value in digests if isinstance(value, str) and value.startswith(repository + "@sha256:") and immutable(value)]
+    return bool(accepted) and ("@" not in image or image in accepted)
+
+
+def compatible(image, target_image):
+    return trusted_image(image, target_image) and docker("image", "inspect", "--format", '{{index .Config.Labels "' + LABEL + '"}}', image) == CAPABILITY
+
+
+def precheck_image(state_path, project_dir, project, image):
+    if not compatible(image, image):
+        raise ValueError("배포 대상 이미지 식별·호환 미확인")
+    if docker("compose", "-p", project, "--project-directory", project_dir, "config", "--images", "app").splitlines() != [image]:
+        raise ValueError("배포 대상과 실제 이미지 불일치")
+    if Path(state_path).exists():
+        state = read_state(state_path)
+        if (not state or state.get("epoch") not in ("pre-v13", "mission-policy-v1", CAPABILITY)
+                or not re.fullmatch("[0-9a-f]{64}", str(state.get("databaseFingerprint", "")))):
+            raise ValueError("미상 경계 표식")
+        if state["format"] == 2 and (state.get("phase") != "attempted"
+                or not isinstance(state.get("accountBoundary"), bool)
+                or not re.fullmatch("[0-9a-f]{64}", str(state.get("configurationFingerprint", "")))):
+            raise ValueError("불완전한 경계 표식")
+
+
+def audit_database(state_path, audit_path, runtime, project_dir, project, image, stopped_containers):
+    precheck_image(state_path, project_dir, project, image)
+    if database_fingerprint(runtime) is None:
+        raise ValueError("실제 대상 확인이 가능한 명시적 설정 필요")
+    compose = ("compose", "-p", project, "--project-directory", project_dir)
+    if docker(*compose, "config", "--images", "app").splitlines() != [image]:
+        raise ValueError("감사와 앱 이미지 불일치")
+    for container in set(stopped_containers):
+        if docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", container) != "false no":
+            raise ValueError("구버전 정지 및 자동 재시작 해제 미확인")
+    name = "mission-schema-probe-" + uuid.uuid4().hex
     try:
-        result = subprocess.run(["docker", "image", "inspect", "--format",
-                                 '{{index .Config.Labels "' + LABEL + '"}}', image],
-                                capture_output=True, text=True, timeout=15, check=False)
-        return result.returncode == 0 and result.stdout.strip() == CAPABILITY
-    except (OSError, subprocess.TimeoutExpired):
+        output = docker(*compose, "run", "--rm", "--no-deps", "-T", "--name", name, "--entrypoint", "java", "app",
+                        "-Dloader.main=com.ject.oogachaka.global.config.MissionSchemaProbeCommand", "-cp", "/app/app.jar",
+                        "org.springframework.boot.loader.launch.PropertiesLauncher")
+    finally:
+        # 감사 프로세스가 중단돼도 이 호출이 만든 읽기 전용 일회성 컨테이너만 정리한다.
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=15, check=False)
+    lines = [line.removeprefix("MISSION_SCHEMA_PROBE=") for line in output.splitlines() if line.startswith("MISSION_SCHEMA_PROBE=")]
+    if len(lines) != 1:
+        raise ValueError("실제 DB 감사 결과 없음")
+    proof = json.loads(lines[0])
+    if (proof.get("state") not in ("fresh", "pre-v13", "complete")
+            or not re.fullmatch("[0-9a-f]{64}", str(proof.get("databaseFingerprint", "")))
+            or not isinstance(proof.get("accountV14"), bool)
+            or not isinstance(proof.get("accountV14Possible"), bool)
+            or proof.get("configurationFingerprint") != database_fingerprint(runtime)):
+        raise ValueError("대상 DB와 실행 설정 일치 미확인")
+    prior = read_state(state_path)
+    prior_account_unknown = prior is not None and prior.get("accountBoundary") is not False
+    if (proof["accountV14"] or proof["accountV14Possible"] or prior_account_unknown) and docker("image", "inspect", "--format",
+            '{{index .Config.Labels "com.oogachaka.account-policy"}}', image) != "withdrawal-v1":
+        raise ValueError("대상 이미지의 계정 호환 미확인")
+    if Path(state_path).exists():
+        if prior is None or prior.get("epoch") not in ("pre-v13", "mission-policy-v1", CAPABILITY):
+            raise ValueError("기존 경계 미확인")
+        if proof["state"] != "complete":
+            raise ValueError("이전 기동 시도 이후 첫 전환 재시도는 수동 복구 필요")
+    record = dict(proof, format=2, issuedAt=time.time(), image=image)
+    write_state(audit_path, record)
+    return record
+
+
+def checked_audit(audit_path, runtime, image):
+    audit = read_state(audit_path)
+    now = time.time()
+    if (not audit or audit.get("format") != 2 or audit.get("image") != image
+            or audit.get("configurationFingerprint") != database_fingerprint(runtime)
+            or audit.get("state") not in ("fresh", "pre-v13", "complete")
+            or not 0 <= now - audit.get("issuedAt", 0) <= 30):
+        raise ValueError("직전 실제 DB 감사 필요")
+    return audit
+
+
+def mark_start(path, runtime, audit_path, image):
+    audit = checked_audit(audit_path, runtime, image)
+    if Path(path).exists() and audit["state"] != "complete":
+        raise ValueError("이전 시도가 있는 첫 전환 차단")
+    prior = read_state(path)
+    if Path(path).exists() and prior is None:
+        raise ValueError("기동 직전 경계 재확인 실패")
+    account_boundary = audit["accountV14"] or audit["accountV14Possible"]
+    if prior is not None and prior.get("accountBoundary") is not False:
+        account_boundary = True
+    write_state(path, dict(audit, epoch=CAPABILITY, phase="attempted", accountBoundary=account_boundary))
+
+
+def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_image):
+    audit = checked_audit(audit_path, runtime, target_image)
+    if database_fingerprint(previous_runtime) != database_fingerprint(runtime):
         return False
+    if audit["state"] in ("fresh", "pre-v13"):
+        return not Path(path).exists()
+    if audit["state"] != "complete" or not compatible(image, target_image):
+        return False
+    prior = read_state(path)
+    account_required = audit["accountV14"] or (prior is not None and prior.get("accountBoundary") is not False)
+    # 기동 뒤 감사가 V14 이전처럼 보여도 영속 경계를 낮추지 않는다. 탈퇴 기능 활성 설정과는 별개다.
+    return not account_required or docker("image", "inspect", "--format",
+        '{{index .Config.Labels "com.oogachaka.account-policy"}}', image) == "withdrawal-v1"
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["mark", "allow-rollback"])
-    parser.add_argument("--state", required=True)
-    parser.add_argument("--runtime", required=True)
+    parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback"])
+    for field in ["state", "runtime", "audit", "image"]:
+        parser.add_argument("--" + field, required=True)
     parser.add_argument("--previous-runtime")
-    parser.add_argument("--image", default="")
+    parser.add_argument("--project-dir")
+    parser.add_argument("--project")
+    parser.add_argument("--target-image")
+    parser.add_argument("--stopped-container", action="append", default=[])
     args = parser.parse_args()
     try:
+        if args.mode == "precheck" and args.project_dir and args.project:
+            precheck_image(args.state, args.project_dir, args.project, args.image)
+            return 0
+        if args.mode == "audit" and args.project_dir and args.project:
+            audit_database(args.state, args.audit, args.runtime, args.project_dir, args.project, args.image, args.stopped_container)
+            return 0
         if args.mode == "mark":
-            mark_start(args.state, args.runtime)
+            mark_start(args.state, args.runtime, args.audit, args.image)
             return 0
-        if args.previous_runtime and rollback_allowed(args.state, args.runtime, args.previous_runtime, args.image):
+        if (args.mode == "allow-rollback" and args.previous_runtime and args.target_image
+                and rollback_allowed(args.state, args.runtime, args.previous_runtime, args.image, args.audit, args.target_image)):
             return 0
-    except (OSError, ValueError):
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
         pass
-    # 연결 정보·파일 내용·공급자 오류는 출력하지 않는다.
-    print("[deploy] 스키마 호환성을 확인하지 못해 이전 앱 재기동을 차단합니다.")
+    print("[deploy] 실제 대상 DB 또는 안전한 연속 전환을 확인하지 못해 앱 기동·복귀를 차단합니다.")
     return 1
 
 

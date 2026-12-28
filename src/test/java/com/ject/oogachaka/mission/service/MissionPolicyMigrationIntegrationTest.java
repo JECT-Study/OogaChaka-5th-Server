@@ -9,7 +9,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
-/** 격리된 MySQL에 V11까지의 과거 행을 넣은 뒤 V13을 적용해 금액·담당 부모·인증 이력의 이관 경계를 검증한다. */
+/** 격리된 MySQL에 V11까지의 과거 행을 넣은 뒤 V13과 V13_1을 연속 적용해 기본 버전 0·금액·담당 부모·인증 이력의 이관 경계를 검증한다. */
 @Testcontainers(disabledWithoutDocker = true)
 class MissionPolicyMigrationIntegrationTest {
     @Container
@@ -59,7 +59,7 @@ class MissionPolicyMigrationIntegrationTest {
                 assertThat(rows.getString("difficulty")).isNull();
                 assertThat(rows.getObject("assigned_parent_id", Long.class)).isEqualTo(parents[index]);
                 assertThat(rows.getTimestamp("deleted_at")).isNull();
-                assertThat(rows.getLong("condition_version")).isEqualTo(1);
+                assertThat(rows.getLong("condition_version")).isZero();
                 if (index == 3) assertThat(rows.getTimestamp("first_completion_requested_at").toLocalDateTime())
                     .isEqualTo(java.time.LocalDateTime.of(2026, 12, 20, 10, 0));
                 else assertThat(rows.getTimestamp("first_completion_requested_at")).isNull();

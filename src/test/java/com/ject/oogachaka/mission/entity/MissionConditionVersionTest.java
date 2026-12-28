@@ -45,7 +45,7 @@ class MissionConditionVersionTest {
         assertChanged(() -> mission.validateConditionVersion(1L));
     }
 
-    // 과거 행은 수정 여부가 불명확하면 양수로 시작해 조회로 받은 최신값을 확인해야 한다.
+    // 이미 양수인 행은 초기화하지 않고 조회로 받은 최신값을 확인해야 한다.
     @Test
     void 과거_양수_버전은_생략을_허용하지_않는다() {
         Mission mission = mission();
