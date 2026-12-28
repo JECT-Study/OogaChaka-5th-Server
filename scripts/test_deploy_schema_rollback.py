@@ -64,6 +64,7 @@ elif command=='docker':
     elif args and args[0]=='update':
         if os.environ.get('POLICY_CHANGE_IGNORED')!='1':
             value=next(a.split('=',1)[1] for a in args if a.startswith('--restart='))
+            if os.environ.get('RESTART_ADJUST_FAIL')=='1' and value!='no' and (root/'starts').exists():sys.exit(1)
             name,_,count=value.partition(':');policy.write_text(name);retries.write_text(count or '0')
     elif args and args[0]=='stop':running.write_text('false')
     elif args and args[0]=='start':
@@ -77,6 +78,7 @@ elif command=='docker':
         current=root/'current-id'
         if current.exists() and current.read_text()==args[-1]:current.unlink()
     elif args and args[0]=='cp' and mode=='before-migration':
+        (root/'copy-failed').write_text('true')
         print('fixture copy failure',file=sys.stderr);sys.exit(1)
     elif args and args[0]=='compose':
         if '--format' in args and args[args.index('--format')+1]=='json':
@@ -94,8 +96,11 @@ elif command=='docker':
             url='jdbc:mysql://db.invalid/example';configuration=hashlib.sha256('\0'.join([url,'fixture',url,'fixture']).encode()).hexdigest()
             if os.environ.get('TARGET_MISMATCH')=='1':configuration='b'*64
             identity=('d' if running.read_text()=='false' and os.environ.get('AFTER_STOP_TARGET_CHANGED')=='1' else 'c')*64
+            account_v14=(os.environ.get('ACCOUNT_V14')=='1' or
+                (root/'starts').exists() and os.environ.get('AFTER_BOOT_ACCOUNT_V14')=='1' or
+                (root/'copy-failed').exists() and os.environ.get('AFTER_COPY_FAILURE_ACCOUNT_V14')=='1')
             print('MISSION_SCHEMA_PROBE='+json.dumps({'state':state,'databaseFingerprint':identity,
-                'configurationFingerprint':configuration,'accountV14':os.environ.get('ACCOUNT_V14')=='1','accountV14Possible':os.environ.get('ACCOUNT_POSSIBLE')=='1' or os.environ.get('ACCOUNT_V14')=='1'}))
+                'configurationFingerprint':configuration,'accountV14':account_v14,'accountV14Possible':os.environ.get('ACCOUNT_POSSIBLE')=='1' or account_v14}))
         if 'up' in args:
             path=root/'starts';count=int(path.read_text())+1 if path.exists() else 1;path.write_text(str(count))
             running.write_text('true')
@@ -266,6 +271,45 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
         self.assertEqual((root/'policy').read_text(),'unless-stopped')
         self.assertEqual((root/'retries').read_text(),'0')
+
+    # 정상 확인 뒤 정책 보정만 실패하면 새 앱을 유지하고 백업을 남긴 채 배포 실패를 알린다.
+    def test_policy_adjustment_failure_after_health_preserves_app_and_backup(self):
+        for reuse in [False,True]:
+            with self.subTest(reuse=reuse):
+                options={'FAILURE_MODE':'success','RESTART_ADJUST_FAIL':'1'}
+                if reuse:options.update(REUSE_CONTAINER='1',PREVIOUS_IMAGE=IMAGE)
+                root,env=self.fixture(**options);result,calls,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
+                self.assertEqual((root/'running').read_text(),'true')
+                started=next(i for i,(c,a) in enumerate(calls) if c=='docker' and a and a[0]=='compose' and 'up' in a)
+                self.assertFalse(any(c=='docker' and a and a[0]=='stop' for c,a in calls[started+1:]))
+                self.assertTrue(any((root/'app').glob('.deploy.*/previous')))
+                self.assertIn('정상 앱은 유지합니다',result.stderr)
+                self.assertIn('재시작 정책을 수동 확인',result.stderr)
+
+    # 이전 배포 표식은 이번 실행의 비교 완화 근거가 아니며 현재 실행의 정상 이관 후 복귀만 완화한다.
+    def test_only_current_deployment_marker_allows_recovery_state_change(self):
+        for changed in [False,True]:
+            with self.subTest(previousMarkerOnly=True,changed=changed):
+                root,env=self.fixture(DB_STATE='complete',FAILURE_MODE='before-migration',
+                    AFTER_COPY_FAILURE_ACCOUNT_V14='1' if changed else '0',
+                    TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_CAPABILITY=CAPABILITY,
+                    PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1')
+                import hashlib
+                url='jdbc:mysql://db.invalid/example'
+                fingerprint=hashlib.sha256('\0'.join([url,'fixture',url,'fixture']).encode()).hexdigest()
+                marker=root/'app/.mission-schema-state.json'
+                marker.write_text(json.dumps({'format':2,'epoch':CAPABILITY,'phase':'attempted',
+                    'accountBoundary':False,'databaseFingerprint':'c'*64,'configurationFingerprint':fingerprint,
+                    'deploymentId':'previous-deployment'}));marker.chmod(0o600)
+                result,calls,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),0 if changed else 1)
+                self.assertFalse(any(c=='python3' and 'mark' in a for c,a in calls))
+        root,env=self.fixture(DB_STATE='pre-v13',AFTER_BOOT_DB_STATE='complete',ACCOUNT_POSSIBLE='1',
+            AFTER_BOOT_ACCOUNT_V14='1',TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',
+            PREVIOUS_CAPABILITY=CAPABILITY,PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1')
+        result,_,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),2)
 
     # 허용 복귀에만 기존 정책과 최대 재시도 횟수를 정확히 되돌린다.
     def test_restart_policy_restored_only_for_allowed_rollback(self):

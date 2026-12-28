@@ -164,7 +164,7 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
                 or first.get("configurationFingerprint") != database_fingerprint(runtime)):
             raise ValueError("정지 전 비교 자료의 실행·설정 미확인")
         fields = ("databaseFingerprint", "configurationFingerprint")
-        if not (recovery and prior is not None):
+        if not (recovery and prior is not None and prior.get("deploymentId") == deployment_id):
             fields += ("state", "accountV14", "accountV14Possible")
         if any(first.get(field) != proof.get(field) for field in fields):
             raise ValueError("정지 전후 대상 또는 이관 상태 변경")

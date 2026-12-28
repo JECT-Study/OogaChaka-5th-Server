@@ -557,9 +557,12 @@ docker compose -p "$APP_PROJECT" --project-directory "$DEST" up -d --no-deps app
 
 echo "[deploy] 기동 확인"
 wait_for_app
-restore_deployment_restart_policy
-
+# 정상 판정 이후 정책 보정 실패로 정상 앱까지 되돌리지 않는다. 보정 전까지 백업은 유지한다.
 ACTIVATED=0
+if ! restore_deployment_restart_policy; then
+    echo "[deploy] 배포 실패: 정상 앱은 유지합니다. 재시작 정책을 수동 확인하세요. 백업을 보존합니다." >&2
+    exit 1
+fi
 PRESERVE_BACKUP=0
 if [ -n "$LEGACY_CONTAINER" ]; then
     docker rm "$LEGACY_CONTAINER" ||
