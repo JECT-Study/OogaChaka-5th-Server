@@ -55,7 +55,12 @@ elif command=='docker':
         if 'com.docker.compose.project' in fmt:print('app/app' if args[-1]=='new-container' else os.environ.get('CONTAINER_OWNER','app/app'))
         elif '.Image' in fmt:print(os.environ['PREVIOUS_IMAGE'])
         elif '.Mounts' in fmt:print('' if mode=='before-migration' else 'mounted')
+        elif fmt=='{{json .Config.Env}}':print(json.dumps(os.environ.get('CONTAINER_RUNTIME',os.environ.get('PREVIOUS_RUNTIME',os.environ['RUNTIME'])).splitlines()))
         elif '.Config.Env' in fmt:print('MARKET_IMAGE_DIR=/app/images')
+        elif fmt=='{{json .Config.Entrypoint}}':print(json.dumps(['java','-jar','/app/app.jar']))
+        elif fmt=='{{json .Config.Cmd}}':print('null')
+        elif fmt=='{{.Id}}':print(('1' if args[-1]=='app-container' else '2')*64)
+        elif fmt=='{{json .HostConfig.RestartPolicy}}':print(json.dumps({'Name':policy.read_text(),'MaximumRetryCount':int(retries.read_text())}))
         elif '.Config.WorkingDir' in fmt:print('/app')
         elif 'MaximumRetryCount' in fmt:print(policy.read_text()+' '+retries.read_text())
         elif '.State.Running' in fmt and 'RestartPolicy' in fmt:print(running.read_text()+' '+policy.read_text())
@@ -82,10 +87,12 @@ elif command=='docker':
         print('fixture copy failure',file=sys.stderr);sys.exit(1)
     elif args and args[0]=='compose':
         if '--format' in args and args[args.index('--format')+1]=='json':
-            print(json.dumps({'services':{'app':{'restart':'unless-stopped'}}}))
+            directory=pathlib.Path(args[args.index('--project-directory')+1])
+            restart=os.environ.get('PREVIOUS_DECLARED_RESTART','unless-stopped') if directory==root/'app' or directory.name=='previous' else 'unless-stopped'
+            print(json.dumps({'services':{'app':{'restart':restart}}}))
         if '--images' in args:
             directory=args[args.index('--project-directory')+1]
-            print(os.environ['PREVIOUS_IMAGE'] if pathlib.Path(directory)==root/'app' else os.environ['TARGET_IMAGE'])
+            print(os.environ.get('APP_IMAGE') or (os.environ['PREVIOUS_IMAGE'] if pathlib.Path(directory)==root/'app' or pathlib.Path(directory).name=='previous' else os.environ['TARGET_IMAGE']))
         if 'run' in args:
             if not (root/'volume-data').exists():sys.exit(1)
             if os.environ.get('PROBE_FAILURE')=='1':sys.exit(1)
@@ -96,6 +103,7 @@ elif command=='docker':
             url='jdbc:mysql://db.invalid/example';configuration=hashlib.sha256('\0'.join([url,'fixture',url,'fixture']).encode()).hexdigest()
             if os.environ.get('TARGET_MISMATCH')=='1':configuration='b'*64
             identity=('d' if running.read_text()=='false' and os.environ.get('AFTER_STOP_TARGET_CHANGED')=='1' else 'c')*64
+            if pathlib.Path(args[args.index('--project-directory')+1]).name=='previous' and os.environ.get('PREVIOUS_TARGET_MISMATCH')=='1':identity='e'*64
             account_v14=(os.environ.get('ACCOUNT_V14')=='1' or
                 (root/'starts').exists() and os.environ.get('AFTER_BOOT_ACCOUNT_V14')=='1' or
                 (root/'copy-failed').exists() and os.environ.get('AFTER_COPY_FAILURE_ACCOUNT_V14')=='1')
@@ -138,6 +146,9 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
              'REAL_PYTHON':sys.executable,'APP_PROFILE':'dev','TARGET_IMAGE':IMAGE,'TARGET_CAPABILITY':CAPABILITY,
              'DB_STATE':'pre-v13','RUNTIME':RUNTIME}
         env.update(options)
+        (dest/'.env.runtime').write_text(env.get('PREVIOUS_RUNTIME',RUNTIME))
+        for name in env.get('MISSING_PREVIOUS_FILES','').split(','):
+            if name:(dest/name).unlink()
         if env.get('HAS_APP','1')=='1':(root/'current-id').write_text('app-container')
         if env.get('VOLUME_EXISTS','1')=='1':(root/'volume-data').write_text('existing-image-bytes')
         (root/'policy').write_text(env.get('ORIGINAL_POLICY','unless-stopped'))
@@ -371,6 +382,53 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         root,env=self.fixture(TARGET_CAPABILITY='mission-policy-v1');_,calls,starts=self.deploy(root,env)
         self.assertEqual(starts,[])
         self.assertFalse(any(c=='docker' and a and a[0]=='stop' for c,a in calls))
+
+    # 기존 설치의 파일·실제 주입 대상 근거가 없으면 정지 전에 거절하며 빈 서버와 구분한다.
+    def test_existing_installation_requires_proven_recovery_before_quiescence(self):
+        cases=[{'MISSING_PREVIOUS_FILES':'docker-compose.yml'}, {'MISSING_PREVIOUS_FILES':'.env.runtime'},
+               {'MISSING_PREVIOUS_FILES':'.env'}, {'PREVIOUS_TARGET_MISMATCH':'1'},
+               {'PREVIOUS_RUNTIME':RUNTIME.replace('/example','/another')},
+               {'CONTAINER_RUNTIME':RUNTIME.replace('/example','/another')}]
+        for options in cases:
+            with self.subTest(options=options):
+                root,env=self.fixture(**options);result,calls,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+                self.assertFalse(any(c=='docker' and a and a[0] in ('update','stop') for c,a in calls))
+                self.assertEqual((root/'running').read_text(),'true')
+        root,env=self.fixture(HAS_APP='0',MISSING_PREVIOUS_FILES='docker-compose.yml,.env.runtime',FAILURE_MODE='success')
+        result,_,starts=self.deploy(root,env);self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
+
+    # 승인된 표식 보관 뒤 재시도해도 임시 no를 원래 정책으로 오인하지 않고 최대 횟수와 의도한 no를 보존한다.
+    def test_retry_after_marker_archive_preserves_original_restart_intent(self):
+        for name,retries in [('unless-stopped','0'),('on-failure','7'),('no','0')]:
+            with self.subTest(name=name,retries=retries):
+                root,env=self.fixture(FAILURE_MODE='before-start-signal',ORIGINAL_POLICY=name,ORIGINAL_RETRIES=retries,
+                    PREVIOUS_DECLARED_RESTART='no' if name=='no' else 'unless-stopped')
+                first,_,starts=self.deploy(root,env);self.assertNotEqual(first.returncode,0);self.assertEqual(starts,[])
+                self.assertEqual((root/'policy').read_text(),'no')
+                (root/'app/.mission-schema-state.json').rename(root/'approved-schema-evidence.json')
+                (root/'calls.jsonl').unlink();env['FAILURE_MODE']='before-migration'
+                second,_,starts=self.deploy(root,env);self.assertNotEqual(second.returncode,0);self.assertEqual(len(starts),1)
+                self.assertEqual((root/'running').read_text(),'true')
+                self.assertEqual((root/'policy').read_text(),name)
+                self.assertEqual((root/'retries').read_text(),retries)
+
+    # 영속 기록 부재나 대상 불일치에서는 임시 no의 원래 의도를 추측해 정지·정책 변경하지 않는다.
+    def test_ambiguous_restart_intent_blocks_before_quiescence(self):
+        root,env=self.fixture(ORIGINAL_POLICY='no',PREVIOUS_DECLARED_RESTART='unless-stopped')
+        result,calls,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+        self.assertFalse(any(c=='docker' and a and a[0] in ('update','stop') for c,a in calls))
+        root,env=self.fixture(FAILURE_MODE='before-start-signal',ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7')
+        first,_,_=self.deploy(root,env);self.assertNotEqual(first.returncode,0)
+        (root/'app/.mission-schema-state.json').rename(root/'approved-schema-evidence.json')
+        journal=root/'app/.mission-restart-policy.json';saved=json.loads(journal.read_text())
+        saved['databaseFingerprint']='f'*64;journal.write_text(json.dumps(saved))
+        (root/'calls.jsonl').unlink();env['FAILURE_MODE']='before-migration'
+        second,calls,starts=self.deploy(root,env)
+        self.assertNotEqual(second.returncode,0);self.assertEqual(starts,[])
+        self.assertFalse(any(c=='docker' and a and a[0] in ('update','stop') for c,a in calls))
+        self.assertEqual((root/'policy').read_text(),'no')
 
 
 if __name__=='__main__':

@@ -22,13 +22,113 @@ def database_fingerprint(runtime):
             key, separator, value = line.partition("=")
             if separator:
                 values[key.strip()] = value.strip().strip("\"'")
-        keys = ("SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_FLYWAY_URL", "SPRING_FLYWAY_USER")
-        values.setdefault("SPRING_FLYWAY_URL", values.get("SPRING_DATASOURCE_URL"))
-        if any(not values.get(key) for key in keys):
-            return None
-        return hashlib.sha256("\0".join(values[key] for key in keys).encode()).hexdigest()
+        return connection_fingerprint(values)
     except (OSError, UnicodeError):
         return None
+
+
+def connection_fingerprint(values):
+    values = dict(values)
+    keys = ("SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_FLYWAY_URL", "SPRING_FLYWAY_USER")
+    values.setdefault("SPRING_FLYWAY_URL", values.get("SPRING_DATASOURCE_URL"))
+    if any(not values.get(key) for key in keys):
+        return None
+    return hashlib.sha256("\0".join(values[key] for key in keys).encode()).hexdigest()
+
+
+def restart_policy(value):
+    if (not isinstance(value, dict) or value.get("Name") not in ("no", "always", "unless-stopped", "on-failure")
+            or type(value.get("MaximumRetryCount")) is not int or value["MaximumRetryCount"] < 0
+            or (value["Name"] != "on-failure" and value["MaximumRetryCount"] != 0)):
+        raise ValueError("원래 재시작 정책 미확인")
+    return {"Name": value["Name"], "MaximumRetryCount": value["MaximumRetryCount"]}
+
+
+def prepare_previous(state, audit_path, runtime, image, previous_runtime, previous_dir, project, container, journal_path, deployment_id):
+    # 기존 컨테이너가 있으면 파일과 실제 주입 설정 및 같은 DB의 읽기 전용 증명이 모두 필요하다.
+    for name in ("docker-compose.yml", ".env", ".env.runtime"):
+        file = Path(previous_dir)/name
+        if not file.is_file() or file.stat().st_size == 0:
+            raise ValueError("기존 설치 복구 설정 부재")
+    fingerprint = database_fingerprint(runtime)
+    if fingerprint is None or database_fingerprint(previous_runtime) != fingerprint:
+        raise ValueError("기존 설치와 동일 대상 설정 미확인")
+    entries = json.loads(docker("inspect", "--format", "{{json .Config.Env}}", container))
+    if not isinstance(entries, list) or not all(isinstance(entry, str) and "=" in entry for entry in entries):
+        raise ValueError("기존 컨테이너 주입 설정 미확인")
+    actual = dict(entry.split("=", 1) for entry in entries)
+    if len(actual) != len(entries):
+        raise ValueError("기존 컨테이너의 중복 주입 설정 미확인")
+    connection_options = {"SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD",
+                          "SPRING_FLYWAY_URL", "SPRING_FLYWAY_USER", "SPRING_FLYWAY_PASSWORD",
+                          "SPRING_FLYWAY_ENABLED", "SPRING_FLYWAY_OUT_OF_ORDER"}
+    for key, value in actual.items():
+        if value and (key in ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "SPRING_APPLICATION_JSON", "APP_LOCAL_CONFIG")
+                or key.startswith("SPRING_CONFIG_")
+                or ((key.startswith("SPRING_FLYWAY_") or key.startswith("SPRING_DATASOURCE_")) and key not in connection_options)):
+            raise ValueError("기존 컨테이너 대상의 설정 덮어쓰기 미확인")
+    if (actual.get("SPRING_FLYWAY_ENABLED", "true").lower() != "true"
+            or actual.get("SPRING_FLYWAY_OUT_OF_ORDER", "false").lower() != "false"):
+        raise ValueError("기존 컨테이너 이관 설정 미확인")
+    entrypoint = json.loads(docker("inspect", "--format", "{{json .Config.Entrypoint}}", container))
+    arguments = json.loads(docker("inspect", "--format", "{{json .Config.Cmd}}", container))
+    if entrypoint != ["java", "-jar", "/app/app.jar"] or arguments not in (None, []):
+        raise ValueError("기존 컨테이너 기동 인자의 대상 미확인")
+    if connection_fingerprint(actual) != fingerprint:
+        raise ValueError("보관 설정과 기존 컨테이너 대상 불일치")
+    first = read_state(audit_path)
+    if (not first or first.get("quiesced") is not False or first.get("deploymentId") != deployment_id
+            or first.get("image") != image or first.get("configurationFingerprint") != fingerprint):
+        raise ValueError("기존 설치 확인 전 사전 검사 필요")
+    # 기존 비밀값은 파일을 더 만들거나 출력하지 않고 기존 백업을 그대로 주입한다.
+    old_image = os.environ.get("APP_IMAGE")
+    try:
+        os.environ["APP_IMAGE"] = image
+        proof = audit_database(state, str(Path(audit_path).with_name("previous-schema-audit.json")),
+            previous_runtime, previous_dir, project, image, [], preflight=True, deployment_id=deployment_id)
+    finally:
+        if old_image is None: os.environ.pop("APP_IMAGE", None)
+        else: os.environ["APP_IMAGE"] = old_image
+    for field in ("databaseFingerprint", "state", "accountV14", "accountV14Possible"):
+        if first.get(field) != proof.get(field):
+            raise ValueError("기존 설치의 실제 DB 복구 근거 불일치")
+    identity = {"containerId": docker("inspect", "--format", "{{.Id}}", container),
+                "imageId": docker("inspect", "--format", "{{.Image}}", container),
+                "databaseFingerprint": proof["databaseFingerprint"], "configurationFingerprint": fingerprint}
+    if not identity["containerId"] or not identity["imageId"]:
+        raise ValueError("기존 컨테이너 식별 미확인")
+    current = restart_policy(json.loads(docker("inspect", "--format", "{{json .HostConfig.RestartPolicy}}", container)))
+    path = Path(journal_path)
+    if path.exists() or path.is_symlink():
+        saved = read_state(path)
+        if (not saved or saved.get("kind") != "mission-restart-policy"
+                or any(saved.get(key) != value for key, value in identity.items())):
+            raise ValueError("보존한 원래 정책의 대상 미확인")
+        original = restart_policy(saved.get("originalPolicy"))
+        if current not in (original, {"Name": "no", "MaximumRetryCount": 0}):
+            raise ValueError("기존 정책의 수동 변경 여부 미확인")
+    else:
+        original = current
+        if current["Name"] == "no":
+            compose = json.loads(docker("compose", "-p", project, "--project-directory", previous_dir, "config", "--format", "json"))
+            services = compose.get("services", {}) if isinstance(compose, dict) else {}
+            app = services.get("app") if isinstance(services, dict) else None
+            if not isinstance(app, dict) or app.get("restart", "no") != "no":
+                raise ValueError("기록 없는 임시 no와 원래 정책을 구분할 수 없음")
+    write_state(path, dict(identity, format=2, kind="mission-restart-policy", originalPolicy=original,
+                          lastDeploymentId=deployment_id))
+    return original
+
+
+def finish_restart(journal_path, deployment_id):
+    path = Path(journal_path)
+    saved = read_state(path)
+    if not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id:
+        raise ValueError("현재 실행의 재시작 정책 기록 미확인")
+    path.unlink()
+    descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try: os.fsync(descriptor)
+    finally: os.close(descriptor)
 
 
 def read_state(path):
@@ -215,7 +315,7 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback"])
+    parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback", "prepare-previous", "finish-restart"])
     for field in ["state", "runtime", "audit", "image"]:
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--previous-runtime")
@@ -227,8 +327,20 @@ def main():
     parser.add_argument("--preflight-audit")
     parser.add_argument("--deployment-id")
     parser.add_argument("--recovery", action="store_true")
+    parser.add_argument("--previous-project-dir")
+    parser.add_argument("--container")
+    parser.add_argument("--restart-state")
     args = parser.parse_args()
     try:
+        if (args.mode == "prepare-previous" and args.previous_runtime and args.previous_project_dir
+                and args.project and args.container and args.restart_state and args.deployment_id):
+            policy = prepare_previous(args.state, args.audit, args.runtime, args.image, args.previous_runtime,
+                args.previous_project_dir, args.project, args.container, args.restart_state, args.deployment_id)
+            print(policy["Name"], policy["MaximumRetryCount"])
+            return 0
+        if args.mode == "finish-restart" and args.restart_state and args.deployment_id:
+            finish_restart(args.restart_state, args.deployment_id)
+            return 0
         if args.mode == "precheck" and args.project_dir and args.project:
             precheck_image(args.state, args.project_dir, args.project, args.image)
             return 0

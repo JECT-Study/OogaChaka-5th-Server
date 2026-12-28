@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 
-/** JDBC·Flyway를 실행하지 않고 읽기 전용 감사 결과의 허용 상태 분류만 검사한다. */
+/** JDBC·Flyway를 실행하지 않고 허용 상태와 실제 대상 선택의 조건을 검사한다. */
 class MissionSchemaProbeCommandTest {
     // 빈 DB와 정책 컬럼·기록이 없는 기존 DB만 정상 첫 전환 후보가 된다.
     @Test
@@ -65,6 +65,26 @@ class MissionSchemaProbeCommandTest {
             boolean invalid, boolean checksums) {
         return new MissionSchemaProbeCommand.Snapshot(mission, mission, columns, index, applied, failed,
             version, version, invalid, checksums);
+    }
+
+    // 기본 선택과 같은 DB의 명시적 선택은 허용하고 다른 기본·추가 스키마와 미상 대상은 거절한다.
+    @Test
+    void 유효_스키마는_연결_DB와_모두_같아야_한다() {
+        MissionSchemaProbeCommand.validateTargetSchemas("db_a", null, new String[0], null);
+        MissionSchemaProbeCommand.validateTargetSchemas("db_a", "db_a", new String[] {"db_a"}, null);
+        MissionSchemaProbeCommand.validateTargetSchemas("db_a", null, new String[] {"db_a"}, null);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.validateTargetSchemas("db_a", "db_b", new String[0], null))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.validateTargetSchemas("db_a", null, new String[] {"db_b"}, null))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.validateTargetSchemas("db_a", "db_a", new String[] {"db_a", "db_b"}, null))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.validateTargetSchemas("db_a", "", new String[0], null))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.validateTargetSchemas("db_a", null, null, null))
+            .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.validateTargetSchemas("db_a", null, new String[0], "USE db_b"))
+            .isInstanceOf(IllegalStateException.class);
     }
 
     private Map<String, MissionSchemaProbeCommand.Applied> completed() {

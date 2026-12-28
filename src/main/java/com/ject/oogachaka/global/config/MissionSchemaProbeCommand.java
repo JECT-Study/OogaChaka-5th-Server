@@ -97,6 +97,10 @@ public final class MissionSchemaProbeCommand {
     }
 
     private static String inspect(Connection migration, Flyway flyway) throws Exception {
+        String target = identity(migration);
+        String database = target.substring(target.indexOf('\0') + 1);
+        var configuration = flyway.getConfiguration();
+        validateTargetSchemas(database, configuration.getDefaultSchema(), configuration.getSchemas(), configuration.getInitSql());
         verifyResources(flyway);
         if (!org.flywaydb.core.api.MigrationVersion.LATEST.equals(flyway.getConfiguration().getTarget())
             || flyway.getConfiguration().isOutOfOrder()) throw new IllegalStateException("연속 이관 설정 필요");
@@ -107,6 +111,20 @@ public final class MissionSchemaProbeCommand {
         return classify(new Snapshot(snapshot.mission(), snapshot.otherTables(), snapshot.policyColumns(),
             snapshot.policyIndex(), snapshot.applied(), snapshot.failed(), snapshot.versionColumn(),
             snapshot.validVersionColumn(), snapshot.invalidValues(), checksums));
+    }
+
+    /** 연결 DB뿐 아니라 Flyway가 실제 선택하거나 생성할 스키마도 같은 대상이어야 한다. */
+    static void validateTargetSchemas(String database, String defaultSchema, String[] schemas, String initSql) {
+        if (database == null || database.isBlank() || schemas == null
+            || (defaultSchema != null && !database.equals(defaultSchema))
+            || (initSql != null && !initSql.isBlank())) {
+            throw new IllegalStateException("Flyway 유효 대상 DB를 입증하지 못했습니다.");
+        }
+        for (String schema : schemas) {
+            if (!database.equals(schema)) {
+                throw new IllegalStateException("Flyway 유효 대상 DB를 입증하지 못했습니다.");
+            }
+        }
     }
 
     private static Flyway readOnlyFlyway(Flyway flyway) {

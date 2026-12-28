@@ -90,6 +90,22 @@ class MissionConditionVersionTest {
         return Mission.create(1L, 2L, 3L, "책", "내용", DATE, DATE, 37);
     }
 
+    // 반려 후 제목 변경 재제안은 난이도를 그대로 승인해도 양수이며 미변경 대조군만 버전 생략을 허용한다.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 재제안의_조건_변경은_동일_난이도_승인으로_초기화되지_않는다(boolean changed) {
+        Mission proposal = Mission.propose(1L, 3L, "책", "내용", DATE, DATE, 100);
+        proposal.initializePolicy(MissionCategory.OTHER, MissionDifficulty.LOW);
+        proposal.rejectRegistration();
+        proposal.resubmitRegistration(changed ? "새 제목" : "책", "내용", DATE, DATE,
+            MissionCategory.OTHER, MissionDifficulty.LOW, 100L);
+        proposal.approveRegistration(DATE, 2L, MissionDifficulty.LOW);
+        assertThat(proposal.getConditionVersion()).isEqualTo(changed ? 1 : 0);
+        if (changed) assertChanged(() -> proposal.validateConditionVersion(null));
+        else proposal.validateConditionVersion(null);
+        proposal.validateConditionVersion(proposal.getConditionVersion());
+    }
+
     private void assertChanged(Runnable action) {
         assertThatThrownBy(action::run).isInstanceOfSatisfying(BusinessException.class,
             error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.MISSION_CONDITIONS_CHANGED));

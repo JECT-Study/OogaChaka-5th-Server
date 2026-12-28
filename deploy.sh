@@ -27,6 +27,7 @@ MARKET_IMAGE_DIR="/app/data/market-images"
 MARKET_IMAGE_OVERRIDE="docker-compose.override.yml"
 # 실행 설정 백업과 별도로 보존하는 단조로운 미션 스키마 경계다.
 MISSION_SCHEMA_STATE="$DEST/.mission-schema-state.json"
+MISSION_RESTART_STATE="$DEST/.mission-restart-policy.json"
 SCHEMA_GUARD="$SOURCE/deployment-schema-guard.py"
 
 if [ "$EUID" -ne 0 ]; then
@@ -332,13 +333,22 @@ quiesce_schema_container() {
 # 복귀를 허용한 경우에만 원래 정책 이름과 최대 재시도 횟수를 정확히 복원한다.
 remember_restart_policy() {
     local record
-    record="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$1")" || return 1
+    record="$(python3 "$SCHEMA_GUARD" prepare-previous --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-preflight.json" \
+        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --previous-runtime "$BACKUP/.env.runtime" \
+        --previous-project-dir "$BACKUP" --project "$APP_PROJECT" --container "$1" \
+        --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID")" || return 1
     if [[ ! "$record" =~ ^(no|always|unless-stopped|on-failure)[[:space:]]([0-9]+)$ ]]; then
         return 1
     fi
     PREVIOUS_RESTART_NAME="${BASH_REMATCH[1]}"
     PREVIOUS_RESTART_RETRIES="${BASH_REMATCH[2]}"
     [ "$PREVIOUS_RESTART_NAME" = on-failure ] || [ "$PREVIOUS_RESTART_RETRIES" = 0 ]
+}
+
+finish_restart_policy() {
+    [ -n "$PREVIOUS_RESTART_NAME" ] || return 0
+    python3 "$SCHEMA_GUARD" finish-restart --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID"
 }
 
 restore_restart_policy() {
@@ -451,6 +461,9 @@ rollback() {
             restore_restart_policy || restore_failed=1
         fi
         if [ "$restore_failed" = 0 ]; then
+            finish_restart_policy || restore_failed=1
+        fi
+        if [ "$restore_failed" = 0 ]; then
             PRESERVE_BACKUP=0
             echo "[deploy] 이전 배포 상태를 복구했습니다." >&2
         else
@@ -561,6 +574,10 @@ wait_for_app
 ACTIVATED=0
 if ! restore_deployment_restart_policy; then
     echo "[deploy] 배포 실패: 정상 앱은 유지합니다. 재시작 정책을 수동 확인하세요. 백업을 보존합니다." >&2
+    exit 1
+fi
+if ! finish_restart_policy; then
+    echo "[deploy] 배포 실패: 정상 앱은 유지합니다. 재시작 정책 기록을 수동 확인하세요. 백업을 보존합니다." >&2
     exit 1
 fi
 PRESERVE_BACKUP=0
