@@ -1,5 +1,6 @@
 """실제 대상 DB의 읽기 전용 감사 없이는 첫 이관과 자동 복귀를 허용하지 않는다."""
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
@@ -58,21 +60,20 @@ def timeline_boundary(audit, prior=None):
             or (prior is not None and prior.get("timelineBoundary") is True))
 
 
-def prepare_previous(state, audit_path, runtime, image, previous_runtime, previous_dir, project, container, journal_path, deployment_id):
-    # 기존 컨테이너가 있으면 파일과 실제 주입 설정 및 같은 DB의 읽기 전용 증명이 모두 필요하다.
-    for name in ("docker-compose.yml", ".env", ".env.runtime"):
-        file = Path(previous_dir)/name
-        if not file.is_file() or file.stat().st_size == 0:
-            raise ValueError("기존 설치 복구 설정 부재")
-    fingerprint = database_fingerprint(runtime)
-    if fingerprint is None or database_fingerprint(previous_runtime) != fingerprint:
-        raise ValueError("기존 설치와 동일 대상 설정 미확인")
+class RecoveryEvidenceError(ValueError):
+    pass
+
+
+def actual_configuration(container):
+    owner = docker("inspect", "--format", '{{index .Config.Labels "com.docker.compose.project"}}/{{index .Config.Labels "com.docker.compose.service"}}', container)
+    if owner not in ("app/app", "ooga-app-migration/app"):
+        raise RecoveryEvidenceError("기존 컨테이너 관리 대상 미확인")
     entries = json.loads(docker("inspect", "--format", "{{json .Config.Env}}", container))
     if not isinstance(entries, list) or not all(isinstance(entry, str) and "=" in entry for entry in entries):
-        raise ValueError("기존 컨테이너 주입 설정 미확인")
+        raise RecoveryEvidenceError("기존 컨테이너 주입 설정 미확인")
     actual = dict(entry.split("=", 1) for entry in entries)
     if len(actual) != len(entries):
-        raise ValueError("기존 컨테이너의 중복 주입 설정 미확인")
+        raise RecoveryEvidenceError("기존 컨테이너의 중복 주입 설정 미확인")
     connection_options = {"SPRING_DATASOURCE_URL", "SPRING_DATASOURCE_USERNAME", "SPRING_DATASOURCE_PASSWORD",
                           "SPRING_FLYWAY_URL", "SPRING_FLYWAY_USER", "SPRING_FLYWAY_PASSWORD",
                           "SPRING_FLYWAY_ENABLED", "SPRING_FLYWAY_OUT_OF_ORDER"}
@@ -80,20 +81,36 @@ def prepare_previous(state, audit_path, runtime, image, previous_runtime, previo
         if value and (key in ("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "SPRING_APPLICATION_JSON", "APP_LOCAL_CONFIG")
                 or key.startswith("SPRING_CONFIG_")
                 or ((key.startswith("SPRING_FLYWAY_") or key.startswith("SPRING_DATASOURCE_")) and key not in connection_options)):
-            raise ValueError("기존 컨테이너 대상의 설정 덮어쓰기 미확인")
+            raise RecoveryEvidenceError("기존 컨테이너 대상의 설정 덮어쓰기 미확인")
     if (actual.get("SPRING_FLYWAY_ENABLED", "true").lower() != "true"
             or actual.get("SPRING_FLYWAY_OUT_OF_ORDER", "false").lower() != "false"):
-        raise ValueError("기존 컨테이너 이관 설정 미확인")
+        raise RecoveryEvidenceError("기존 컨테이너 이관 설정 미확인")
     entrypoint = json.loads(docker("inspect", "--format", "{{json .Config.Entrypoint}}", container))
     arguments = json.loads(docker("inspect", "--format", "{{json .Config.Cmd}}", container))
     if entrypoint != ["java", "-jar", "/app/app.jar"] or arguments not in (None, []):
-        raise ValueError("기존 컨테이너 기동 인자의 대상 미확인")
-    if connection_fingerprint(actual) != fingerprint:
-        raise ValueError("보관 설정과 기존 컨테이너 대상 불일치")
+        raise RecoveryEvidenceError("기존 컨테이너 기동 인자의 대상 미확인")
+    return connection_fingerprint(actual), owner
+
+
+def prepare_previous(state, audit_path, runtime, image, previous_runtime, previous_dir, project, container, journal_path, deployment_id):
+    # 기존 컨테이너가 있으면 파일과 실제 주입 설정 및 같은 DB의 읽기 전용 증명이 모두 필요하다.
+    for name in ("docker-compose.yml", ".env", ".env.runtime"):
+        file = Path(previous_dir)/name
+        if not file.is_file() or file.stat().st_size == 0:
+            raise RecoveryEvidenceError("기존 설치 복구 설정 부재")
+    fingerprint = database_fingerprint(runtime)
+    if fingerprint is None or database_fingerprint(previous_runtime) != fingerprint:
+        raise RecoveryEvidenceError("기존 설치와 동일 대상 설정 미확인")
+    actual, owner = actual_configuration(container)
+    if actual != fingerprint:
+        raise RecoveryEvidenceError("보관 설정과 기존 컨테이너 대상 불일치")
+    image_id = docker("inspect", "--format", "{{.Image}}", container)
+    if not trusted_image(image_id, image):
+        raise RecoveryEvidenceError("기존 컨테이너 이미지 출처 미확인")
     first = read_state(audit_path)
     if (not first or first.get("quiesced") is not False or first.get("deploymentId") != deployment_id
             or first.get("image") != image or first.get("configurationFingerprint") != fingerprint):
-        raise ValueError("기존 설치 확인 전 사전 검사 필요")
+        raise RecoveryEvidenceError("기존 설치 확인 전 사전 검사 필요")
     # 기존 비밀값은 파일을 더 만들거나 출력하지 않고 기존 백업을 그대로 주입한다.
     old_image = os.environ.get("APP_IMAGE")
     try:
@@ -106,22 +123,22 @@ def prepare_previous(state, audit_path, runtime, image, previous_runtime, previo
     for field in ("databaseFingerprint", "state", "accountV14", "accountV14Possible",
                   "timelineV15", "timelineV15Possible", "missionTimelineCapability"):
         if first.get(field) != proof.get(field):
-            raise ValueError("기존 설치의 실제 DB 복구 근거 불일치")
+            raise RecoveryEvidenceError("기존 설치의 실제 DB 복구 근거 불일치")
     identity = {"containerId": docker("inspect", "--format", "{{.Id}}", container),
-                "imageId": docker("inspect", "--format", "{{.Image}}", container),
+                "imageId": image_id,
                 "databaseFingerprint": proof["databaseFingerprint"], "configurationFingerprint": fingerprint}
     if not identity["containerId"] or not identity["imageId"]:
-        raise ValueError("기존 컨테이너 식별 미확인")
+        raise RecoveryEvidenceError("기존 컨테이너 식별 미확인")
     current = restart_policy(json.loads(docker("inspect", "--format", "{{json .HostConfig.RestartPolicy}}", container)))
     path = Path(journal_path)
     if path.exists() or path.is_symlink():
         saved = read_state(path)
         if (not saved or saved.get("kind") != "mission-restart-policy"
                 or any(saved.get(key) != value for key, value in identity.items())):
-            raise ValueError("보존한 원래 정책의 대상 미확인")
+            raise RecoveryEvidenceError("보존한 원래 정책의 대상 미확인")
         original = restart_policy(saved.get("originalPolicy"))
         if current not in (original, {"Name": "no", "MaximumRetryCount": 0}):
-            raise ValueError("기존 정책의 수동 변경 여부 미확인")
+            raise RecoveryEvidenceError("기존 정책의 수동 변경 여부 미확인")
     else:
         original = current
         if current["Name"] == "no":
@@ -129,17 +146,107 @@ def prepare_previous(state, audit_path, runtime, image, previous_runtime, previo
             services = compose.get("services", {}) if isinstance(compose, dict) else {}
             app = services.get("app") if isinstance(services, dict) else None
             if not isinstance(app, dict) or app.get("restart", "no") != "no":
-                raise ValueError("기록 없는 임시 no와 원래 정책을 구분할 수 없음")
+                raise RecoveryEvidenceError("기록 없는 임시 no와 원래 정책을 구분할 수 없음")
+    source = dict(identity, originalPolicy=original, owner=owner)
+    references = docker("compose", "-p", project, "--project-directory", previous_dir, "config", "--images", "app").splitlines()
+    if len(references) != 1 or not trusted_image(references[0], image):
+        raise RecoveryEvidenceError("보관한 복귀 이미지 출처 미확인")
+    restore_image = docker("image", "inspect", "--format", "{{.Id}}", references[0])
+    if restore_image != image_id:
+        previous_source = saved.get("restoreSource") if path.exists() else None
+        if (not isinstance(previous_source, dict) or previous_source.get("imageId") != restore_image
+                or previous_source.get("configurationFingerprint") != fingerprint
+                or previous_source.get("databaseFingerprint") != proof["databaseFingerprint"]):
+            raise RecoveryEvidenceError("보관 설정과 실제 앱의 복귀 관계 미확인")
+        source = previous_source
     write_state(path, dict(identity, format=2, kind="mission-restart-policy", originalPolicy=original,
-                          lastDeploymentId=deployment_id))
+                          lastDeploymentId=deployment_id, restoreSource=source, preparedAt=time.time()))
     return original
 
 
-def finish_restart(journal_path, deployment_id):
+def prepare_absent(audit_path, runtime, image, journal_path, deployment_id):
+    audit = read_state(audit_path)
+    if (not audit or audit.get("deploymentId") != deployment_id or audit.get("quiesced") is not False
+            or audit.get("image") != image or audit.get("configurationFingerprint") != database_fingerprint(runtime)):
+        raise RecoveryEvidenceError("기존 앱 부재 경로의 동일 대상 사전 검사 미확인")
+    saved = read_state(journal_path)
+    if (Path(journal_path).exists() or Path(journal_path).is_symlink()) and (
+            not saved or saved.get("kind") != "mission-restart-policy"
+            or any(saved.get(field) != audit.get(field) for field in ("databaseFingerprint", "configurationFingerprint"))):
+        raise RecoveryEvidenceError("기존 앱 부재 경로의 잔여 정책 대상 미확인")
+    write_state(journal_path, dict(format=2, kind="mission-restart-policy", lastDeploymentId=deployment_id,
+        databaseFingerprint=audit["databaseFingerprint"], configurationFingerprint=audit["configurationFingerprint"],
+        restoreSource=None, absent=True, preparedAt=time.time()))
+
+
+def declared_policy(project_dir, project):
+    compose = json.loads(docker("compose", "-p", project, "--project-directory", project_dir, "config", "--format", "json"))
+    value = compose["services"]["app"].get("restart", "no")
+    if not isinstance(value, str) or not re.fullmatch(r"no|always|unless-stopped|on-failure(?::[0-9]+)?", value):
+        raise RecoveryEvidenceError("선언 재시작 정책 미확인")
+    name, _, retries = value.partition(":")
+    return restart_policy({"Name": name, "MaximumRetryCount": int(retries or "0")})
+
+
+def plan_replacement(journal_path, deployment_id, image, runtime, project_dir, project):
+    saved = read_state(journal_path)
+    if not saved or saved.get("lastDeploymentId") != deployment_id or not trusted_image(image, image):
+        raise RecoveryEvidenceError("현재 실행의 교체 계획 미확인")
+    fingerprint = database_fingerprint(runtime)
+    if fingerprint != saved.get("configurationFingerprint"):
+        raise RecoveryEvidenceError("교체 계획의 대상 설정 불일치")
+    saved["replacement"] = dict(imageId=docker("image", "inspect", "--format", "{{.Id}}", image),
+        configurationFingerprint=fingerprint, owner=project + "/app", plannedAt=time.time(),
+        policy=declared_policy(project_dir, project))
+    write_state(journal_path, saved)
+
+
+def record_current(journal_path, deployment_id, container, role, runtime):
+    saved = read_state(journal_path)
+    if not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id:
+        raise RecoveryEvidenceError("현재 실행의 컨테이너 교체 근거 미확인")
+    identity = docker("inspect", "--format", "{{.Id}}", container)
+    if identity == saved.get("containerId"):
+        return
+    expected = saved.get("replacement") if role == "target" else saved.get("restoreSource")
+    if not isinstance(expected, dict):
+        raise RecoveryEvidenceError("승인한 컨테이너 교체 관계 부재")
+    fingerprint, owner = actual_configuration(container)
+    image_id = docker("inspect", "--format", "{{.Image}}", container)
+    if (image_id != expected.get("imageId") or fingerprint != expected.get("configurationFingerprint")
+            or fingerprint != database_fingerprint(runtime)
+            or owner not in (expected.get("owner"), "app/app" if role == "restore" else expected.get("owner"))):
+        raise RecoveryEvidenceError("관리 대상·이미지·설정의 교체 관계 불일치")
+    if identity != expected.get("containerId"):
+        created = datetime.datetime.fromisoformat(docker("inspect", "--format", "{{.Created}}", container).replace("Z", "+00:00")).timestamp()
+        planned = expected.get("plannedAt") if role == "target" else saved.get("preparedAt")
+        if not isinstance(planned, (int, float)) or not planned <= created <= time.time():
+            raise RecoveryEvidenceError("현재 실행에서 생성된 교체 컨테이너 미확인")
+    actual = restart_policy(json.loads(docker("inspect", "--format", "{{json .HostConfig.RestartPolicy}}", container)))
+    original = restart_policy(expected["policy"] if role == "target" else expected["originalPolicy"])
+    if role == "target" and actual != original:
+        raise RecoveryEvidenceError("교체 앱 자신의 선언 정책 미확인")
+    # 복귀는 같은 실행의 확인된 원본 이미지·설정을 복원한 경우에만 원래 의도를 계승한다.
+    saved.update(containerId=identity, imageId=image_id, configurationFingerprint=fingerprint,
+                 originalPolicy=original, absent=False)
+    write_state(journal_path, saved)
+
+
+def current_policy(journal_path, deployment_id, container):
+    saved = read_state(journal_path)
+    if (not saved or saved.get("lastDeploymentId") != deployment_id
+            or saved.get("containerId") != docker("inspect", "--format", "{{.Id}}", container)):
+        raise RecoveryEvidenceError("복귀 정책의 실제 컨테이너 미확인")
+    return restart_policy(saved.get("originalPolicy"))
+
+
+def finish_restart(journal_path, deployment_id, container):
     path = Path(journal_path)
     saved = read_state(path)
     if not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id:
         raise ValueError("현재 실행의 재시작 정책 기록 미확인")
+    if not container or saved.get("containerId") != docker("inspect", "--format", "{{.Id}}", container):
+        raise RecoveryEvidenceError("정상 확인한 최종 컨테이너의 정책 기록 미확인")
     path.unlink()
     descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try: os.fsync(descriptor)
@@ -374,7 +481,8 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback", "prepare-previous", "finish-restart"])
+    parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback", "prepare-previous", "prepare-absent",
+                                         "plan-replacement", "record-current", "policy-current", "finish-restart"])
     for field in ["state", "runtime", "audit", "image"]:
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--previous-runtime")
@@ -389,6 +497,7 @@ def main():
     parser.add_argument("--previous-project-dir")
     parser.add_argument("--container")
     parser.add_argument("--restart-state")
+    parser.add_argument("--role", choices=["target", "restore"])
     args = parser.parse_args()
     try:
         if (args.mode == "prepare-previous" and args.previous_runtime and args.previous_project_dir
@@ -398,7 +507,20 @@ def main():
             print(policy["Name"], policy["MaximumRetryCount"])
             return 0
         if args.mode == "finish-restart" and args.restart_state and args.deployment_id:
-            finish_restart(args.restart_state, args.deployment_id)
+            finish_restart(args.restart_state, args.deployment_id, args.container)
+            return 0
+        if args.mode == "prepare-absent" and args.restart_state and args.deployment_id:
+            prepare_absent(args.audit, args.runtime, args.image, args.restart_state, args.deployment_id)
+            return 0
+        if args.mode == "plan-replacement" and args.restart_state and args.deployment_id and args.project_dir and args.project:
+            plan_replacement(args.restart_state, args.deployment_id, args.image, args.runtime, args.project_dir, args.project)
+            return 0
+        if args.mode == "record-current" and args.restart_state and args.deployment_id and args.container and args.role:
+            record_current(args.restart_state, args.deployment_id, args.container, args.role, args.runtime)
+            return 0
+        if args.mode == "policy-current" and args.restart_state and args.deployment_id and args.container:
+            policy = current_policy(args.restart_state, args.deployment_id, args.container)
+            print(policy["Name"], policy["MaximumRetryCount"])
             return 0
         if args.mode == "precheck" and args.project_dir and args.project:
             precheck_image(args.state, args.project_dir, args.project, args.image)
@@ -414,9 +536,12 @@ def main():
                 and rollback_allowed(args.state, args.runtime, args.previous_runtime, args.image, args.audit, args.target_image,
                                      args.previous_project_dir, args.project)):
             return 0
-    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+    except RecoveryEvidenceError as failure:
+        print("[deploy] " + str(failure), file=sys.stderr)
+        return 1
+    except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         pass
-    print("[deploy] 실제 대상 DB 또는 안전한 연속 전환을 확인하지 못해 앱 기동·복귀를 차단합니다.")
+    print("[deploy] 실제 대상 DB 또는 안전한 연속 전환을 확인하지 못해 앱 기동·복귀를 차단합니다.", file=sys.stderr)
     return 1
 
 

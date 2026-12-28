@@ -273,7 +273,7 @@ restore_legacy_container() {
         if [ "$MARKET_IMAGES_IN_VOLUME" = 1 ]; then
             if create_legacy_copy_with_volume; then
                 if [ "$LEGACY_RUNNING" != true ] ||
-                   { docker start "$APP_CONTAINER" && wait_for_app rollback; }; then
+                   { docker start "$APP_CONTAINER" && record_restart_container restore && wait_for_app rollback; }; then
                     if [ "$LEGACY_RUNNING" = true ]; then
                         ROLLBACK_APP_RUNNING_CONFIRMED=1
                     fi
@@ -295,7 +295,7 @@ restore_legacy_container() {
 
     # 이름을 바꾼 뒤이므로 앱 이름으로 시작한다.
     if [ "$LEGACY_RUNNING" = true ]; then
-        docker start "$APP_CONTAINER" && wait_for_app rollback || return 1
+        docker start "$APP_CONTAINER" && record_restart_container restore && wait_for_app rollback || return 1
         ROLLBACK_APP_RUNNING_CONFIRMED=1
     fi
     return "$result"
@@ -346,13 +346,33 @@ remember_restart_policy() {
 }
 
 finish_restart_policy() {
-    [ -n "$PREVIOUS_RESTART_NAME" ] || return 0
+    local current
+    current="$(find_app_container)" || return 1
     python3 "$SCHEMA_GUARD" finish-restart --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
-        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID"
+        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID" --container "$current"
+}
+
+# 같은 실행에서 실제 확인한 교체만 기록한다. 원본의 정책을 임의의 새 컨테이너에 붙이지 않는다.
+record_restart_container() {
+    local role="$1" current runtime="$STAGE/.env.runtime"
+    current="$(find_app_container)" || return 1
+    [ -n "$current" ] || return 0
+    if [ "$role" = restore ]; then runtime="$BACKUP/.env.runtime"; fi
+    python3 "$SCHEMA_GUARD" record-current --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+        --runtime "$runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID" \
+        --container "$current" --role "$role"
 }
 
 restore_restart_policy() {
-    local name="${1:-$PREVIOUS_RESTART_NAME}" retries="${2:-$PREVIOUS_RESTART_RETRIES}" policy record
+    local name="${1:-$PREVIOUS_RESTART_NAME}" retries="${2:-$PREVIOUS_RESTART_RETRIES}" policy record current
+    if [ "$#" = 0 ]; then
+        current="$(find_app_container)" || return 1
+        record="$(python3 "$SCHEMA_GUARD" policy-current --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+            --runtime "$DEST/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" \
+            --deployment-id "$DEPLOYMENT_ID" --container "$current")" || return 1
+        if [[ ! "$record" =~ ^(no|always|unless-stopped|on-failure)[[:space:]]([0-9]+)$ ]]; then return 1; fi
+        name="${BASH_REMATCH[1]}"; retries="${BASH_REMATCH[2]}"
+    fi
     policy="$name"
     [ -n "$policy" ] || return 0
     if [ "$policy" = on-failure ]; then
@@ -423,6 +443,12 @@ rollback() {
         PRESERVE_BACKUP=1
         restore_failed=0
 
+        if ! record_restart_container target; then
+            stop_schema_incompatible_apps || true
+            echo "[deploy] 교체 관계 미확인. 앱 정지와 백업을 유지하고 수동 복구하세요." >&2
+            exit "$result"
+        fi
+
         echo "[deploy] 실패: 실행 설정을 복원하고 실제 DB·이미지 확인 뒤 재기동 여부를 결정합니다." >&2
 
         for file in docker-compose.yml "$MARKET_IMAGE_OVERRIDE" .env .env.runtime; do
@@ -453,7 +479,7 @@ rollback() {
             { { [ "$MARKET_IMAGES_IN_VOLUME" = 0 ] || write_market_image_override; } &&
                 prepare_rollback_image &&
                 docker compose -p app --project-directory "$DEST" \
-                    up -d --no-deps --pull never app && wait_for_app rollback; } || restore_failed=1
+                    up -d --no-deps --pull never app && record_restart_container restore && wait_for_app rollback; } || restore_failed=1
         else
             restore_failed=1
         fi
@@ -469,6 +495,9 @@ rollback() {
             echo "[deploy] 이전 배포 상태를 복구했습니다." >&2
         else
             echo "[deploy] 이전 배포 복구 실패. 서버에서 확인해 주세요." >&2
+            if [ "$ROLLBACK_APP_RUNNING_CONFIRMED" != 1 ]; then
+                stop_schema_incompatible_apps || echo "[deploy] 복귀 앱 정지 확인 실패. 외부 차단을 유지하세요." >&2
+            fi
         fi
     fi
 
@@ -532,6 +561,9 @@ python3 "$SCHEMA_GUARD" audit --preflight --state "$MISSION_SCHEMA_STATE" --audi
     --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE" --deployment-id "$DEPLOYMENT_ID"
 if [ -n "$current_container" ]; then
     remember_restart_policy "$current_container"
+else
+    python3 "$SCHEMA_GUARD" prepare-absent --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-preflight.json" \
+        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID"
 fi
 
 ACTIVATED=1
@@ -566,8 +598,12 @@ MARKET_IMAGES_IN_VOLUME=1
 audit_schema_database
 python3 "$SCHEMA_GUARD" mark --state "$MISSION_SCHEMA_STATE" --runtime "$STAGE/.env.runtime" \
     --audit "$STAGE/schema-audit.json" --image "$IMAGE"
+python3 "$SCHEMA_GUARD" plan-replacement --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+    --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID" \
+    --project-dir "$DEST" --project "$APP_PROJECT"
 echo "[deploy] 컨테이너 갱신"
 docker compose -p "$APP_PROJECT" --project-directory "$DEST" up -d --no-deps app
+record_restart_container target
 
 echo "[deploy] 기동 확인"
 wait_for_app
