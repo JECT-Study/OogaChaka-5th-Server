@@ -29,6 +29,7 @@ import com.ject.oogachaka.mission.dto.MissionResponse;
 import com.ject.oogachaka.mission.dto.MissionSearchRequest;
 import com.ject.oogachaka.mission.dto.MissionSummaryResponse;
 import com.ject.oogachaka.mission.dto.MissionUserResponse;
+import com.ject.oogachaka.mission.dto.MissionUpdateRequest;
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionActionType;
@@ -76,7 +77,7 @@ class MissionServiceTest {
     private static final Long MISSION = 10L;
     private static final String TITLE = "책 읽기";
     private static final LocalDate DATE = LocalDate.of(2026, 11, 22);
-    private static final MissionCreateRequest REQUEST = new MissionCreateRequest(TITLE, null, DATE, 30L, CHILD);
+    private static final MissionCreateRequest REQUEST = new MissionCreateRequest(TITLE, null, DATE, 100L, CHILD);
     private static final MissionDecisionRequest APPROVAL = new MissionDecisionRequest(true, null);
     private static final MissionCompletionRequest PROOF = new MissionCompletionRequest("book.jpg", "다 읽었어요");
     // 운영 TimeConfig의 시계로 한국 날짜는 DATE 0시 30분, UTC 날짜는 전날이다.
@@ -126,6 +127,10 @@ class MissionServiceTest {
         assertThat(saved.getAssignedChildId()).isEqualTo(CHILD);
         assertThat(saved.getCreatedUserId()).isEqualTo(PARENT);
         assertThat(saved.getFamilyId()).isEqualTo(FAMILY);
+        assertThat(saved.getCategory()).isEqualTo(com.ject.oogachaka.mission.enums.MissionCategory.OTHER);
+        assertThat(saved.getDifficulty()).isEqualTo(com.ject.oogachaka.mission.enums.MissionDifficulty.LOW);
+        assertThat(saved.getRewardPoint()).isEqualTo(100);
+        assertThat(saved.getAssignedParentId()).isEqualTo(PARENT);
         assertThat(saved.getStartDate()).isEqualTo(expectedStartDate);
         verifyHistory(PARENT, MissionActionType.CREATED, null, null);
         verifyEvent(MissionActionType.CREATED, TITLE);
@@ -137,9 +142,9 @@ class MissionServiceTest {
         stubRequester(PARENT, FamilyRole.PARENT);
         when(familyService.listUserIds(FAMILY, FamilyRole.CHILD)).thenReturn(List.of(CHILD));
 
-        assertError(() -> service.createMission(PARENT, new MissionCreateRequest(TITLE, null, DATE, 30L, 99L)),
+        assertError(() -> service.createMission(PARENT, new MissionCreateRequest(TITLE, null, DATE, 100L, 99L)),
             ErrorCode.INVALID_REQUEST);
-        assertError(() -> service.createMission(PARENT, new MissionCreateRequest(TITLE, null, DATE, 30L, null)),
+        assertError(() -> service.createMission(PARENT, new MissionCreateRequest(TITLE, null, DATE, 100L, null)),
             ErrorCode.INVALID_REQUEST);
         verifyNoInteractions(missionRepository, historyRepository, events);
     }
@@ -150,7 +155,7 @@ class MissionServiceTest {
         stubRequester(CHILD, FamilyRole.CHILD);
         stubMissionSave();
 
-        MissionCreateRequest request = new MissionCreateRequest(TITLE, null, DATE, 30L, 99L);
+        MissionCreateRequest request = new MissionCreateRequest(TITLE, null, DATE, 100L, 99L);
         assertThat(service.createMission(CHILD, request).status()).isEqualTo(MissionStatus.PROPOSED);
 
         Mission saved = captureSavedMission();
@@ -167,7 +172,8 @@ class MissionServiceTest {
         stubRequester(CHILD, FamilyRole.CHILD);
         stubLockedMission(proposal(MISSION, DATE, DATE));
         MissionDecisionRequest rejection = new MissionDecisionRequest(false, "분량을 정해 주세요");
-        MissionCreateRequest revised = new MissionCreateRequest("책 한 권 읽기", null, DATE.plusDays(1), 50L, null);
+        MissionCreateRequest revised = new MissionCreateRequest("책 한 권 읽기", null, DATE.plusDays(1), 300L, null,
+            null, com.ject.oogachaka.mission.enums.MissionDifficulty.MEDIUM);
 
         assertThat(service.decideRegistration(PARENT, MISSION, rejection).status()).isEqualTo(MissionStatus.PROPOSAL_REJECTED);
         verifyHistory(PARENT, MissionActionType.REGISTRATION_REJECTED, rejection.message(), null);
@@ -193,8 +199,8 @@ class MissionServiceTest {
         assertError(() -> service.decideRegistration(CHILD, MISSION, APPROVAL), ErrorCode.FORBIDDEN);
         mission.rejectRegistration();
         assertError(() -> service.resubmitRegistration(PARENT, MISSION, REQUEST), ErrorCode.FORBIDDEN);
-        mission.resubmitRegistration(TITLE, null, DATE, DATE, 30L);
-        mission.approveRegistration(DATE);
+        mission.resubmitRegistration(TITLE, null, DATE, DATE, null, null, 30L);
+        mission.approveRegistration(DATE, PARENT, null);
         assertError(() -> service.requestCompletion(PARENT, MISSION, PROOF), ErrorCode.FORBIDDEN);
         verifyNoInteractions(historyRepository, events, pointService, characterService);
     }
@@ -380,9 +386,9 @@ class MissionServiceTest {
     void 등록_요청의_날짜만으로는_대기_상태로_제한하지_않는다() {
         stubRequester(CHILD, FamilyRole.CHILD);
         Mission approved = proposal(3L, DATE, DATE);
-        approved.approveRegistration(DATE);
+        approved.approveRegistration(DATE, PARENT, null);
         Mission completed = proposal(4L, DATE, DATE);
-        completed.approveRegistration(DATE);
+        completed.approveRegistration(DATE, PARENT, null);
         completed.requestCompletion();
         completed.approveCompletion();
         when(historyRepository.findMissionIdsWithActionsOrderByLatestMatchingHistory(FAMILY,
@@ -401,7 +407,7 @@ class MissionServiceTest {
     void 상세는_최근_인증과_최근_반려를_각각_고른다() {
         stubRequester(CHILD, FamilyRole.CHILD);
         Mission mission = proposal(MISSION, DATE, DATE);
-        mission.approveRegistration(DATE);
+        mission.approveRegistration(DATE, PARENT, null);
         mission.requestCompletion();
         when(missionRepository.findById(MISSION)).thenReturn(Optional.of(mission));
         when(userService.listUsers(any())).thenReturn(List.of(user(CHILD, "차카")));
@@ -441,6 +447,89 @@ class MissionServiceTest {
 
     private void stubRequester(Long userId, FamilyRole role) {
         when(familyService.getFamilyMemberByUserId(userId)).thenReturn(FamilyMember.create(FAMILY, userId, role));
+    }
+
+    // 같은 가족의 다른 부모와 자녀는 담당 부모 전용 수정·삭제를 할 수 없고 금액·이력도 바뀌지 않는다.
+    @Test
+    void 담당_부모_외에는_수정과_삭제를_거절한다() {
+        Mission mission = todoMission(MISSION);
+        stubRequester(CHILD, FamilyRole.CHILD);
+        stubRequester(99L, FamilyRole.PARENT);
+        stubLockedMission(mission);
+        MissionUpdateRequest update = new MissionUpdateRequest("변경", null, null, null, null, null);
+        assertError(() -> service.updateMission(CHILD, MISSION, update), ErrorCode.FORBIDDEN);
+        assertError(() -> service.deleteMission(CHILD, MISSION), ErrorCode.FORBIDDEN);
+        assertError(() -> service.updateMission(99L, MISSION, update), ErrorCode.FORBIDDEN);
+        assertError(() -> service.deleteMission(99L, MISSION), ErrorCode.FORBIDDEN);
+        assertThat(mission.getTitle()).isEqualTo(TITLE);
+        verifyNoInteractions(historyRepository, events, pointService, characterService, imageService);
+    }
+
+    // 과거 데이터가 TODO이고 신규 첫 인증 표식이 없어도 인증 요청 이력이 있으면 수정·삭제를 막는다.
+    @Test
+    void 과거_인증_이력이_있으면_상태만으로_변경을_허용하지_않는다() {
+        stubRequester(PARENT, FamilyRole.PARENT);
+        Mission mission = todoMission(MISSION);
+        stubLockedMission(mission);
+        when(historyRepository.existsByMissionIdAndActionTypeIn(MISSION,
+            Set.of(MissionActionType.COMPLETION_REQUESTED, MissionActionType.COMPLETION_RETRIED))).thenReturn(true);
+        assertError(() -> service.updateMission(PARENT, MISSION,
+            new MissionUpdateRequest("변경", null, null, null, null, null)), ErrorCode.MISSION_INVALID_STATUS);
+        assertError(() -> service.deleteMission(PARENT, MISSION), ErrorCode.MISSION_INVALID_STATUS);
+        assertThat(mission.getDeletedAt()).isNull();
+        assertThat(mission.getRewardPoint()).isEqualTo(30);
+        verifyNoInteractions(events, pointService, characterService, imageService);
+    }
+
+    // 이미 삭제된 행이 목 조회에 남아도 인증·상세·이력은 404이며 사진 저장과 보상이 실행되지 않는다.
+    @Test
+    void 삭제_미션은_조회와_인증에서_없는_것으로_처리한다() {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        Mission mission = todoMission(MISSION);
+        mission.deleteBeforeFirstCompletion(DATE.atStartOfDay());
+        stubLockedMission(mission);
+        when(missionRepository.findById(MISSION)).thenReturn(Optional.of(mission));
+        assertError(() -> service.requestCompletion(CHILD, MISSION, PROOF), ErrorCode.MISSION_NOT_FOUND);
+        assertError(() -> service.getMission(CHILD, MISSION), ErrorCode.MISSION_NOT_FOUND);
+        assertError(() -> service.listMissionHistories(CHILD, MISSION), ErrorCode.MISSION_NOT_FOUND);
+        verifyNoInteractions(historyRepository, imageService, pointService, characterService, events);
+    }
+
+    // 삭제된 미션의 지연 이벤트와 마감 전에 완료한 미션은 전송 대상으로 반환하지 않는다. 실제 DB 경계는 통합 테스트에서 다룬다.
+    @Test
+    void 삭제와_상태_변경_후에는_지연_알림을_보내지_않는다() {
+        Mission mission = todoMission(MISSION);
+        mission.deleteBeforeFirstCompletion(DATE.atStartOfDay());
+        when(missionRepository.findById(MISSION)).thenReturn(Optional.of(mission));
+        assertThat(service.findNotificationTarget(MISSION, false)).isEmpty();
+        assertThat(service.findNotificationTarget(MISSION, true)).isEmpty();
+        Mission completed = todoMission(MISSION);
+        completed.requestCompletion();
+        completed.approveCompletion();
+        when(missionRepository.findById(MISSION)).thenReturn(Optional.of(completed));
+        assertThat(service.findNotificationTarget(MISSION, true)).isEmpty();
+    }
+
+    // 다른 가족의 부모는 담당자 ID가 일치해도 미션 존재를 노출하지 않고 수정·삭제를 404로 거절한다.
+    @Test
+    void 다른_가족은_담당자_검사_전에_미션을_숨긴다() {
+        stubRequester(PARENT, FamilyRole.PARENT);
+        Mission mission = Mission.create(99L, PARENT, CHILD, TITLE, null, DATE, DATE, 37);
+        ReflectionTestUtils.setField(mission, "id", MISSION);
+        stubLockedMission(mission);
+        assertError(() -> service.deleteMission(PARENT, MISSION), ErrorCode.MISSION_NOT_FOUND);
+        assertError(() -> service.updateMission(PARENT, MISSION,
+            new MissionUpdateRequest("변경", null, null, null, null, null)), ErrorCode.MISSION_NOT_FOUND);
+        verifyNoInteractions(historyRepository, imageService, events, pointService, characterService);
+    }
+
+    // 실제 생성 서비스가 난이도·금액 충돌을 저장 전에 거절해 신규 제안·이력·보상을 남기지 않는다.
+    @Test
+    void 신규_난이도와_금액_충돌은_저장하기_전에_거절한다() {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        assertError(() -> service.createMission(CHILD, new MissionCreateRequest(TITLE, null, DATE, 500L, null,
+            null, com.ject.oogachaka.mission.enums.MissionDifficulty.LOW)), ErrorCode.INVALID_REQUEST);
+        verifyNoInteractions(missionRepository, historyRepository, imageService, events, pointService, characterService);
     }
 
     private User user(Long id, String nickname) {

@@ -5,9 +5,12 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
 
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.service.MissionService;
+import com.ject.oogachaka.mission.dto.MissionNotificationTarget;
+import java.util.Optional;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -36,6 +39,8 @@ class MissionDeadlinePushSchedulerTest {
         Mission first = mission(10L, 3L);
         Mission second = mission(11L, 4L);
         when(missionService.listMissionsDueToday()).thenReturn(List.of(first, second));
+        when(missionService.findNotificationTarget(any(), eq(true))).thenAnswer(invocation ->
+            Optional.of(MissionNotificationTarget.from(invocation.getArgument(0).equals(10L) ? first : second)));
 
         scheduler.sendDeadlineReminders();
 

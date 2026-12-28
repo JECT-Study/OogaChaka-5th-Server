@@ -22,7 +22,7 @@ public interface ImageFileRepository extends JpaRepository<ImageFile, String> {
             ) OR EXISTS (
                 SELECT 1 FROM mission_hist h JOIN mission m ON m.id = h.mission_id
                 JOIN family_member viewer ON viewer.family_id = m.family_id
-                WHERE h.image_id = i.id AND viewer.user_id = :userId
+                WHERE h.image_id = i.id AND viewer.user_id = :userId AND m.deleted_at IS NULL
                     AND (viewer.family_role = 'PARENT' OR m.assigned_child_id = :userId)
             )
         )

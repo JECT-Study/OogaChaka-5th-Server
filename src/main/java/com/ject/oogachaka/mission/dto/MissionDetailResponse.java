@@ -1,6 +1,8 @@
 package com.ject.oogachaka.mission.dto;
 
 import com.ject.oogachaka.mission.entity.Mission;
+import com.ject.oogachaka.mission.enums.MissionCategory;
+import com.ject.oogachaka.mission.enums.MissionDifficulty;
 import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.user.entity.User;
@@ -24,7 +26,10 @@ public record MissionDetailResponse(
     @Schema(description = "최근 인증 사진 URL. 업로드된 이미지는 Bearer 인증이 필요한 /api/v1/images/{id}, 기존 URL은 저장된 값", example = "/api/v1/images/27d127da-e7a9-4f33-a285-e1975894fa03") String completionImageUrl,
     @Schema(description = "최근 인증 메시지", example = "책을 다 읽었어요.") String completionMessage,
     @Schema(description = "최근 인증 요청 시각 (오프셋 포함)", example = "2026-11-22T07:00:00Z") OffsetDateTime completionRequestedAt,
-    @Schema(description = "가장 최근 등록 또는 인증 반려 사유", example = "사진을 다시 찍어 주세요.") String rejectionReason) {
+    @Schema(description = "가장 최근 등록 또는 인증 반려 사유", example = "사진을 다시 찍어 주세요.") String rejectionReason,
+    @Schema(description = "분류. 기존 미분류는 OTHER", example = "READING") MissionCategory category,
+    @Schema(description = "기존 데이터는 null. 실제 지급액은 rewardPoint", example = "LOW") MissionDifficulty difficulty,
+    @Schema(description = "담당 부모 ID. 승인 전 또는 과거 근거 부재는 null", example = "41") Long assignedParentId) {
 
     public static MissionDetailResponse of(Mission mission, User creator, User child, MissionHistory completion,
                                            String rejectionReason) {
@@ -33,7 +38,8 @@ public record MissionDetailResponse(
             MissionUserResponse.of(creator, mission), MissionUserResponse.of(child, mission),
             toOffsetDateTime(mission.getCompletedAt()), completion == null ? null : completion.getImageUrl(),
             completion == null ? null : completion.getMessage(),
-            completion == null ? null : toOffsetDateTime(completion.getCreatedAt()), rejectionReason);
+            completion == null ? null : toOffsetDateTime(completion.getCreatedAt()), rejectionReason,
+            mission.getCategory(), mission.getDifficulty(), mission.getAssignedParentId());
     }
 
     // 앱이 현지 시각으로 변환할 수 있도록 저장 기준인 서버 JVM 시간대의 오프셋을 붙인다.

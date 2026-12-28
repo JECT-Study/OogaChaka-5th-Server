@@ -1,11 +1,14 @@
 package com.ject.oogachaka.mission.controller;
 
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -75,11 +78,12 @@ class MissionControllerTest {
     // 인증 사용자의 생성 요청을 서비스에 전달하고 201 CREATED와 yyyy-MM-dd 형식의 날짜로 응답한다.
     @Test
     void 생성하면_인증_사용자의_미션을_201로_반환한다() throws Exception {
-        MissionCreateRequest request = new MissionCreateRequest("책 읽기", null, DATE, 30L, 8L);
+        MissionCreateRequest request = new MissionCreateRequest("책 읽기", null, DATE, 100L, 8L);
         when(service.createMission(7L, request))
-            .thenReturn(new MissionResponse(10L, "책 읽기", 30L, MissionStatus.TODO, DATE, DATE));
+            .thenReturn(new MissionResponse(10L, "책 읽기", 100L, MissionStatus.TODO, DATE, DATE,
+                com.ject.oogachaka.mission.enums.MissionCategory.OTHER, com.ject.oogachaka.mission.enums.MissionDifficulty.LOW, 7L));
 
-        mvc.perform(post(MISSIONS).contentType(MediaType.APPLICATION_JSON).content(createBody("책 읽기", 30)))
+        mvc.perform(post(MISSIONS).contentType(MediaType.APPLICATION_JSON).content(createBody("책 읽기", 100)))
             .andExpect(status().isCreated())
             .andExpect(jsonPath("$.code").value("CREATED"))
             .andExpect(jsonPath("$.message").value("생성이 완료되었습니다."))
@@ -91,7 +95,7 @@ class MissionControllerTest {
     // 기존 제목 길이·음수 보상 검증이 연결되어 있어 잘못된 생성 입력은 공통 400 응답을 반환한다.
     @Test
     void 잘못된_생성_입력은_400을_반환한다() throws Exception {
-        for (String body : List.of(createBody("책".repeat(65), 30), createBody("책 읽기", -1))) {
+        for (String body : List.of(createBody("책".repeat(65), 100), createBody("책 읽기", -1))) {
             mvc.perform(post(MISSIONS).contentType(MediaType.APPLICATION_JSON).content(body))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
@@ -102,13 +106,14 @@ class MissionControllerTest {
     // 자녀 ID 누락은 역할에 따라 허용 여부가 다르므로 서비스에 전달한다.
     @Test
     void 생성의_자녀ID_누락은_서비스에서_판단한다() throws Exception {
-        MissionCreateRequest request = new MissionCreateRequest("책 읽기", null, DATE, 30L, null);
+        MissionCreateRequest request = new MissionCreateRequest("책 읽기", null, DATE, 100L, null);
         when(service.createMission(7L, request))
-            .thenReturn(new MissionResponse(10L, "책 읽기", 30L, MissionStatus.PROPOSED, DATE, DATE));
+            .thenReturn(new MissionResponse(10L, "책 읽기", 100L, MissionStatus.PROPOSED, DATE, DATE,
+                com.ject.oogachaka.mission.enums.MissionCategory.OTHER, com.ject.oogachaka.mission.enums.MissionDifficulty.LOW, null));
 
         mvc.perform(post(MISSIONS).contentType(MediaType.APPLICATION_JSON)
                 .content("""
-                    {"title":"책 읽기","endDate":"2026-11-22","rewardPoint":30}
+                    {"title":"책 읽기","endDate":"2026-11-22","rewardPoint":100}
                     """))
             .andExpect(status().isCreated()).andExpect(jsonPath("$.data.status").value("PROPOSED"));
         verify(service).createMission(7L, request);
@@ -130,7 +135,7 @@ class MissionControllerTest {
         MissionUserResponse child = new MissionUserResponse(8L, "차카", FamilyRole.CHILD);
         OffsetDateTime instant = OffsetDateTime.parse("2026-11-22T07:00:00Z");
         when(service.getMission(7L, 10L)).thenReturn(new MissionDetailResponse(10L, "책 읽기", null, DATE, DATE,
-            30L, MissionStatus.VERIFICATION_REQUESTED, parent, child, null, "book.jpg", null, instant, "사진 보완"));
+            30L, MissionStatus.VERIFICATION_REQUESTED, parent, child, null, "book.jpg", null, instant, "사진 보완", null, null, 7L));
         when(service.listMissionHistories(7L, 10L)).thenReturn(List.of(new MissionHistoryResponse(20L,
             MissionActionType.COMPLETION_REQUESTED, child, null, "book.jpg", instant)));
 
@@ -221,5 +226,78 @@ class MissionControllerTest {
         return """
             {"title":"%s","endDate":"2026-11-22","rewardPoint":%d,"assignedChildId":8}
             """.formatted(title, rewardPoint);
+    }
+
+    // 선택지 API는 8개 분류와 난이도별 실제 지급액을 제공하고 PATCH·DELETE가 이름 있는 경로와 충돌하지 않는다.
+    @Test
+    void 정책과_부분_수정_삭제_계약을_제공한다() throws Exception {
+        when(service.updateMission(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(10L),
+            org.mockito.ArgumentMatchers.any())).thenReturn(new MissionResponse(10L, "책 두 권 읽기", 300,
+                MissionStatus.TODO, DATE, DATE, com.ject.oogachaka.mission.enums.MissionCategory.READING,
+                com.ject.oogachaka.mission.enums.MissionDifficulty.MEDIUM, 7L));
+        mvc.perform(get(MISSIONS + "/policy")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data.categories.length()").value(8))
+            .andExpect(jsonPath("$.data.difficulties[*].rewardPoint").value(contains(100, 300, 500)));
+        mvc.perform(patch(MISSIONS + "/10").contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.data.rewardPoint").value(300))
+            .andExpect(jsonPath("$.data.category").value("READING"))
+            .andExpect(jsonPath("$.data.difficulty").value("MEDIUM"))
+            .andExpect(jsonPath("$.data.assignedParentId").value(7));
+        mvc.perform(delete(MISSIONS + "/10")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.data").value(nullValue()));
+        verify(service).deleteMission(7L, 10L);
+    }
+
+    // 잘못된 코드·숫자 enum과 공백 제목을 실제 MVC가 거절하여 순서 숫자로 분류·난이도를 우회하지 못한다.
+    @Test
+    void 정의되지_않은_분류와_난이도_공백_제목을_거절한다() throws Exception {
+        for (String body : List.of("{\"category\":\"UNKNOWN\"}", "{\"difficulty\":\"EASY\"}",
+            "{\"category\":0}", "{\"difficulty\":1}", "{\"title\":\"  \"}")) {
+            mvc.perform(patch(MISSIONS + "/10").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+    }
+
+    // 신규·제안/재제안·부분 수정의 100.5가 Long 100으로 절삭되어 서비스에 전달되지 않도록 모든 금액 DTO 경계를 검사한다.
+    @Test
+    void 소수_금액은_등록_재제안_수정에서_절삭하지_않고_거절한다() throws Exception {
+        for (String number : List.of("100.5", "300.5", "500.5", "100.00000000000000001")) {
+            String body = "{\"title\":\"책 읽기\",\"endDate\":\"2026-11-22\",\"rewardPoint\":" + number
+                + ",\"difficulty\":\"LOW\",\"assignedChildId\":8}";
+            for (var request : List.of(post(MISSIONS), post(MISSIONS + "/10/registration-requests"), patch(MISSIONS + "/10"))) {
+                mvc.perform(request.contentType(MediaType.APPLICATION_JSON).content(body))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+            }
+        }
+        org.mockito.Mockito.verifyNoInteractions(service);
+    }
+
+    // 소수 표기라도 정확히 정수인 100.0은 구버전의 100과 같은 금액으로 받아 선택 난이도 정책에 전달한다.
+    @Test
+    void 정수와_정확히_같은_소수_표기_금액은_허용한다() throws Exception {
+        mvc.perform(post(MISSIONS).contentType(MediaType.APPLICATION_JSON).content(
+            "{\"title\":\"책 읽기\",\"endDate\":\"2026-11-22\",\"rewardPoint\":100.0,\"assignedChildId\":8}"))
+            .andExpect(status().isCreated());
+        verify(service).createMission(org.mockito.ArgumentMatchers.eq(7L),
+            org.mockito.ArgumentMatchers.argThat(request -> request.rewardPoint().equals(100L)));
+    }
+
+    // 실제 생성 OpenAPI에 변경 API·새 필드·보상 선택지와 한국어 정책이 누락되지 않았는지 확인한다.
+    @Test
+    void 생성_OpenAPI에_분류_보상과_첫_인증_전_변경_정책이_있다() throws Exception {
+        mvc.perform(get("/api/v3/api-docs")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.paths['" + MISSIONS + "/{id}'].patch.description").value(org.hamcrest.Matchers.containsString("첫 인증")))
+            .andExpect(jsonPath("$.paths['" + MISSIONS + "/{id}'].delete.responses['409']").exists())
+            .andExpect(jsonPath("$.paths['" + MISSIONS + "/policy'].get").exists())
+            .andExpect(jsonPath("$.paths['" + MISSIONS + "/policy'].get.responses['200'].content['*/*'].schema['$ref']")
+                .value("#/components/schemas/ApiResponseMissionPolicyResponse"))
+            .andExpect(jsonPath("$.paths['" + MISSIONS + "/policy'].get.responses['200'].content['*/*'].examples['분류와_난이도_선택지']").exists())
+            .andExpect(jsonPath("$.paths['" + MISSIONS + "/{id}'].patch.responses['200'].content['*/*'].schema['$ref']")
+                .value("#/components/schemas/ApiResponseMissionResponse"))
+            .andExpect(jsonPath("$.paths['" + MISSIONS + "/{id}'].patch.responses['200'].content['*/*'].examples['난이도_수정_성공']").exists())
+            .andExpect(jsonPath("$.components.schemas.MissionCreateRequest.properties.difficulty").exists())
+            .andExpect(jsonPath("$.components.schemas.MissionCreateRequest.required").value(containsInAnyOrder("title", "endDate")))
+            .andExpect(jsonPath("$.components.schemas.MissionResponse.properties.category").exists())
+            .andExpect(jsonPath("$.components.schemas.MissionDetailResponse.properties.assignedParentId").exists());
     }
 }

@@ -12,6 +12,7 @@ import org.springframework.stereotype.Service;
 /**
  * 사용자들의 등록 기기로 푸시를 보낸다. 받는 사람이 부모든 자녀든 이 메서드를 쓴다.
  * 외부 전송을 DB 트랜잭션으로 감싸지 않도록 클래스 트랜잭션을 두지 않는다.
+ * 미션 알림의 호출자는 짧은 상태 조회 트랜잭션을 끝낸 뒤 전송한다.
  */
 @Service
 @RequiredArgsConstructor
