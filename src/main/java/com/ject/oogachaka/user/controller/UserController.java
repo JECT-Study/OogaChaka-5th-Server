@@ -26,7 +26,7 @@ public class UserController implements UserControllerDocs {
     private final UserProfileService userProfileService;
     private final UserWithdrawalService userWithdrawalService;
 
-    @DeleteMapping("/me")
+    @DeleteMapping(value = "/me", produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResponse<Void> withdraw(@AuthenticationPrincipal Long userId) {
         userWithdrawalService.withdraw(userId);
         return ApiResponse.success();

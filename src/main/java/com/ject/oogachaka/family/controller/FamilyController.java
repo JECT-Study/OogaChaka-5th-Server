@@ -36,13 +36,14 @@ public class FamilyController implements FamilyControllerDocs {
     private final TokenService tokenService;
     private final UserProfileService userProfileService;
 
-    @PatchMapping("/me/children/{id}")
+    @PatchMapping(value = "/me/children/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResponse<UserProfileResponse> updateChildProfile(@AuthenticationPrincipal Long userId,
         @PathVariable Long id, @Valid @RequestBody ChildProfileUpdateRequest request) {
         return ApiResponse.success(userProfileService.updateChildProfile(userId, id, request, null));
     }
 
-    @PatchMapping(value = "/me/children/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    @PatchMapping(value = "/me/children/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE,
+        produces = MediaType.APPLICATION_JSON_VALUE)
     public ApiResponse<UserProfileResponse> uploadChildProfileImage(@AuthenticationPrincipal Long userId,
         @PathVariable Long id, @Valid @RequestPart("request") ChildProfileUpdateRequest request,
         @RequestPart("file") MultipartFile file) {

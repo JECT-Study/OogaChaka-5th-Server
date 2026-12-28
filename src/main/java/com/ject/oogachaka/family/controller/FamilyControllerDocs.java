@@ -56,7 +56,7 @@ public interface FamilyControllerDocs {
             request는 필수 application/json 파트다. nickname은 선택으로 생략 시 유지하고 null·공란은 400이다. file은 필수 PNG/JPEG, 1~5242880바이트, 가로·세로 각 4096 이하이며 실제 이미지 본문도 검증한다. request.profileImageUrl은 생략한다. URL과 파일 동시 지정, URL의 null·빈 문자열도 400이다.
             예: request={"nickname":"새 차카"}, file=child.png는 두 값을 함께 변경한다. request={}, file=child.png는 사진만 변경한다. 기존 파일 사진과 외부 URL을 모두 지원하고 미연결된 이전 파일 정리는 기존 프로필 교체 정책을 따른다. 저장·연결 실패 시 새 사진과 닉네임은 함께 취소되고 이전 값은 유지한다.
             사용자 ID·형제·역할·잔액·보상·경험치·기록은 변경하지 않는다. 반환 프로필의 /api/v1/images/{id} 사진은 Bearer 인증으로 읽는다. 사진 초기화·자녀 삭제는 제공하지 않는다.
-            성공·재시도·동시 부분 변경은 JSON 호출과 같다. 실패 또는 응답 유실 뒤 GET /api/v1/families/me로 값을 재조회한 다음 필요한 필드/파일만 다시 보낸다. 미소속 404, 권한/대상 403, 인증 401, 입력 400, 크기 413, 형식 415, 저장 실패 500이다.
+            성공·재시도·동시 부분 변경은 JSON 호출과 같다. 실패 또는 응답 유실 뒤 GET /api/v1/families/me로 값을 재조회한 다음 필요한 필드/파일만 다시 보낸다. 미소속 404, 권한/대상 403, 인증 401, 입력 400, 크기 413, 저장 실패 500이다. file의 Content-Type 미지원(예: image/gif)은 415이고, 지원하는 image/png·image/jpeg라도 손상된 본문 또는 실제 형식 불일치는 400이다.
             """,
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     @ApiResponses({
@@ -69,7 +69,7 @@ public interface FamilyControllerDocs {
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "403", description = "FORBIDDEN"),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "404", description = "FAMILY_NOT_FOUND"),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "413", description = "IMAGE_TOO_LARGE"),
-        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415", description = "UNSUPPORTED_MEDIA_TYPE"),
+        @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "415", description = "UNSUPPORTED_MEDIA_TYPE: file Content-Type이 image/png·image/jpeg가 아님"),
         @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "500", description = "INTERNAL_SERVER_ERROR. 가족 재조회 후 재시도")
     })
     ApiResponse<UserProfileResponse> uploadChildProfileImage(@Parameter(hidden = true) Long userId,
