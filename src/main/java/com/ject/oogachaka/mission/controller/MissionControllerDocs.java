@@ -11,13 +11,13 @@ import com.ject.oogachaka.mission.dto.MissionHistoryResponse;
 import com.ject.oogachaka.mission.dto.MissionResponse;
 import com.ject.oogachaka.mission.dto.MissionSearchRequest;
 import com.ject.oogachaka.mission.dto.MissionSummaryResponse;
+import com.ject.oogachaka.mission.enums.MissionListView;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import java.time.LocalDate;
 import java.util.List;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.web.multipart.MultipartFile;
@@ -68,29 +68,34 @@ public interface MissionControllerDocs {
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<MissionResponse> decideCompletion(Long userId, Long id, MissionDecisionRequest request);
 
-    @Operation(summary = "날짜별 미션 요약",
-        description = "가족 구성원이 지정한 날짜의 등록된 미션 수와 완료·미완료 수를 조회한다. "
-            + "날짜 누락·형식 오류는 400 INVALID_REQUEST, 가족 미가입은 404 FAMILY_NOT_FOUND다.",
+    @Operation(summary = "미션 요약",
+        description = "같은 가족의 미션 수와 완료·미완료 수를 조회한다. date 생략 시 기간 제한이 없고 지정 시 시작일~종료일을 포함한다. "
+            + "기본값은 등록 대기·등록 반려 제외이며 statuses는 저장 상태, view는 배정된 미션의 화면 분류로 교집합 적용한다. "
+            + "view=ALL|IN_PROGRESS|ENDED는 목록과 같은 조건·한국 오늘 날짜를 쓴다. incomplete는 종료 여부와 무관한 미완료 수다. "
+            + "잘못된 날짜·상태·view는 400 INVALID_REQUEST, 가족 미가입은 404 FAMILY_NOT_FOUND다.",
         responses = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", useReturnTypeSchema = true),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "날짜 누락·형식 오류: INVALID_REQUEST",
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "날짜·상태·view 형식 오류: INVALID_REQUEST",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResponse.class)))},
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<MissionSummaryResponse> getMissionSummary(Long userId,
-        @Parameter(description = "조회할 날짜(yyyy-MM-dd, 클라이언트 기준)", example = "2026-11-22") LocalDate date);
+        @ParameterObject MissionSearchRequest request,
+        @Parameter(description = "선택 화면 분류. 등록 대기·등록 반려는 모든 view에서 제외") MissionListView view);
 
-    @Operation(summary = "날짜별 미션 목록",
-        description = "가족 구성원이 date에 포함되는 미션을 ID 오름차순으로 조회한다. date는 필수다. "
+    @Operation(summary = "미션 목록",
+        description = "같은 가족의 미션을 ID 오름차순으로 조회한다. date 생략 시 기간 제한이 없고 지정 시 시작일~종료일을 포함한다. "
             + "statuses를 보내면 그 상태만, 보내지 않으면 PROPOSAL_REJECTED만 빼고 조회한다. "
-            + "날짜 누락·잘못된 날짜나 상태는 400 INVALID_REQUEST, 가족 미가입은 404 FAMILY_NOT_FOUND다.",
-        parameters = @Parameter(name = "date", required = true,
-            description = "필수 조회 날짜(yyyy-MM-dd). 미션 기간의 시작일과 종료일을 포함한다", example = "2026-11-22"),
+            + "view를 보내면 배정된 미션만 ALL(전체), IN_PROGRESS(진행 중), ENDED(종료)로 분류하며 date·statuses와 교집합 적용한다. "
+            + "COMPLETED는 항상 종료, VERIFICATION_REQUESTED는 마감 후에도 진행 중이다. TODO·REJECTED는 한국 오늘 날짜 기준 종료일 당일까지 진행 중, 다음 날부터 종료다. "
+            + "미래 시작일은 별도 제한하지 않는다. 응답 status는 저장 상태이며 조회는 미션·인증·보상을 바꾸지 않는다. "
+            + "잘못된 날짜·상태·view는 400 INVALID_REQUEST, 가족 미가입은 404 FAMILY_NOT_FOUND다.",
         responses = {
             @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", useReturnTypeSchema = true),
-            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "날짜 누락·날짜나 상태 형식 오류: INVALID_REQUEST",
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "400", description = "날짜·상태·view 형식 오류: INVALID_REQUEST",
                 content = @Content(mediaType = "application/json", schema = @Schema(implementation = ApiResponse.class)))},
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
-    ApiResponse<List<MissionResponse>> listMissions(Long userId, @ParameterObject MissionSearchRequest request);
+    ApiResponse<List<MissionResponse>> listMissions(Long userId, @ParameterObject MissionSearchRequest request,
+        @Parameter(description = "선택 화면 분류. 등록 대기·등록 반려는 모든 view에서 제외") MissionListView view);
 
     @Operation(summary = "등록 요청 목록",
         description = "자녀가 등록을 요청한 미션을 처리된 것까지 마지막 요청이 최근인 순서로 조회한다. "

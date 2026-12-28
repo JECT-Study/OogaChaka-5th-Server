@@ -20,6 +20,7 @@ import com.ject.oogachaka.mission.dto.MissionResponse;
 import com.ject.oogachaka.mission.dto.MissionSearchRequest;
 import com.ject.oogachaka.mission.dto.MissionUserResponse;
 import com.ject.oogachaka.mission.enums.MissionActionType;
+import com.ject.oogachaka.mission.enums.MissionListView;
 import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.mission.service.MissionService;
 import java.time.LocalDate;
@@ -44,7 +45,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
-/** 실제 MVC의 요청·응답과 생성 OpenAPI를 검증한다. 날짜 누락은 실제 서비스 검사를 쓰고 나머지 서비스·DB는 목으로 대체한다. */
+/** 실제 MVC의 요청·응답과 생성 OpenAPI를 검증한다. 서비스·DB는 목으로 대체하며 실제 MVC 바인딩과 OpenAPI를 검증한다. */
 @WebMvcTest(controllers = MissionController.class)
 @AutoConfigureMockMvc(addFilters = false)
 @ImportAutoConfiguration({SpringDocConfiguration.class, SpringDocConfigProperties.class, SpringDocSecurityConfiguration.class,
@@ -149,16 +150,12 @@ class MissionControllerTest {
             .andExpect(jsonPath("$.data[0].message").value(nullValue()));
     }
 
-    // 목록은 실제 서비스의 날짜 검사를 거쳐, 요약은 필수 파라미터 바인딩에서 누락·빈 날짜를 같은 400으로 응답한다.
+    // 목록과 요약 모두 날짜를 생략하거나 비우면 기간 제한 없는 요청으로 바인딩한다.
     @Test
-    void 필수_날짜가_없으면_같은_400_본문을_반환한다() throws Exception {
-        when(service.listMissions(7L, new MissionSearchRequest(null, null))).thenCallRealMethod();
+    void 목록과_요약의_날짜는_선택값이다() throws Exception {
         for (String path : List.of("", "/summary")) {
             for (var request : List.of(get(MISSIONS + path), get(MISSIONS + path).param("date", ""))) {
-                mvc.perform(request).andExpect(status().isBadRequest())
-                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"))
-                    .andExpect(jsonPath("$.message").value("올바르지 않은 요청입니다."))
-                    .andExpect(jsonPath("$.data").value(nullValue()));
+                mvc.perform(request).andExpect(status().isOk());
             }
         }
     }
@@ -170,6 +167,23 @@ class MissionControllerTest {
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
         mvc.perform(get(MISSIONS + "/completion-requests").param("statuses", "DONE"))
             .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        for (String path : List.of("", "/summary")) {
+            mvc.perform(get(MISSIONS + path).param("view", "DONE"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+    }
+
+    // 화면 분류와 저장 상태·날짜는 서로 다른 조건이며 목록과 요약 모두 같은 값으로 바인딩한다.
+    @Test
+    void 화면_분류와_날짜_상태를_함께_전달한다() throws Exception {
+        for (String path : List.of("", "/summary")) {
+            mvc.perform(get(MISSIONS + path).param("date", "2026-11-22")
+                    .param("statuses", "TODO", "REJECTED").param("view", "ENDED"))
+                .andExpect(status().isOk());
+        }
+        MissionSearchRequest request = new MissionSearchRequest(DATE, List.of(MissionStatus.TODO, MissionStatus.REJECTED));
+        verify(service).listMissions(7L, request, MissionListView.ENDED);
+        verify(service).getMissionSummary(7L, request, MissionListView.ENDED);
     }
 
     // 생성된 문서의 날짜·상태 필수 여부와 네 조회의 200/400 응답 스키마, 생성 201을 함께 검증한다.
@@ -179,15 +193,18 @@ class MissionControllerTest {
         for (String path : List.of("", "/summary", "/registration-requests", "/completion-requests")) {
             String operation = "$.paths['" + MISSIONS + path + "'].get";
             String parameters = operation + ".parameters";
-            boolean requiredDate = path.isEmpty() || path.equals("/summary");
+            boolean requiredDate = false;
             response.andExpect(jsonPath(parameters + "[?(@.name == 'date')].required").value(contains(requiredDate)))
                 .andExpect(jsonPath(parameters + "[?(@.name == 'date')].schema.format").value(contains("date")))
                 .andExpect(jsonPath(operation + ".responses['200'].content['*/*'].schema['$ref']")
                     .value("#/components/schemas/ApiResponse" + (path.equals("/summary") ? "MissionSummaryResponse" : "ListMissionResponse")))
                 .andExpect(jsonPath(operation + ".responses['400'].content['application/json'].schema['$ref']")
                     .value("#/components/schemas/ApiResponse"));
-            if (!path.equals("/summary")) {
-                response.andExpect(jsonPath(parameters + "[?(@.name == 'statuses')].required").value(contains(false)));
+            response.andExpect(jsonPath(parameters + "[?(@.name == 'statuses')].required").value(contains(false)));
+            if (path.isEmpty() || path.equals("/summary")) {
+                response.andExpect(jsonPath(parameters + "[?(@.name == 'view')].required").value(contains(false)))
+                    .andExpect(jsonPath(parameters + "[?(@.name == 'view')].schema.enum")
+                        .value(contains(List.of("ALL", "IN_PROGRESS", "ENDED"))));
             }
         }
         response.andExpect(jsonPath("$.paths['" + MISSIONS + "'].post.responses['201'].content['*/*'].schema['$ref']")
@@ -207,8 +224,8 @@ class MissionControllerTest {
             .param("statuses", "PROPOSED", "PROPOSAL_REJECTED")).andExpect(status().isOk());
         mvc.perform(get(MISSIONS + "/completion-requests").param("statuses", "COMPLETED")).andExpect(status().isOk());
 
-        verify(service).listMissions(7L, new MissionSearchRequest(DATE, null));
-        verify(service).getMissionSummary(7L, DATE);
+        verify(service).listMissions(7L, new MissionSearchRequest(DATE, null), null);
+        verify(service).getMissionSummary(7L, new MissionSearchRequest(DATE, null), null);
         verify(service).listRegistrationRequests(7L, new MissionSearchRequest(null, null));
         verify(service).listRegistrationRequests(7L, new MissionSearchRequest(DATE, null));
         verify(service).listCompletionRequests(7L, new MissionSearchRequest(null, null));
