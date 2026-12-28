@@ -157,6 +157,8 @@ public interface MissionControllerDocs {
                         {"code":"FAMILY_NOT_FOUND","message":"속한 가족이 없습니다.","data":null}
                         """)))},
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+    // 예시와 함께 실제 제네릭 반환형의 응답 스키마도 생성한다.
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     ApiResponse<MissionSummaryResponse> getMissionSummary(@Parameter(hidden = true) Long userId,
         @ParameterObject MissionSearchRequest request,
         @Parameter(name = "view", in = ParameterIn.QUERY, required = false, allowEmptyValue = true,
@@ -250,6 +252,8 @@ public interface MissionControllerDocs {
                         {"code":"FAMILY_NOT_FOUND","message":"속한 가족이 없습니다.","data":null}
                         """)))},
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+    // 예시와 함께 실제 제네릭 반환형의 응답 스키마도 생성한다.
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", useReturnTypeSchema = true)
     ApiResponse<List<MissionResponse>> listMissions(@Parameter(hidden = true) Long userId, @ParameterObject MissionSearchRequest request,
         @Parameter(name = "view", in = ParameterIn.QUERY, required = false, allowEmptyValue = true,
             description = "선택 화면 분류. 생략·빈 값은 분류 없음이며 ALL을 기본 적용하지 않는다. ALL=배정 전체, IN_PROGRESS=진행 중, ENDED=종료. "
