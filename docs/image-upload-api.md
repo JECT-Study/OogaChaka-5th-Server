@@ -104,3 +104,8 @@ V11은 `image_file`(메타데이터), `image_content`(본문)와 `users.profile_
 일반 회귀 검사는 `./gradlew test --no-daemon --max-workers=1`다. 실제 이미지 fixture는 `src/test/resources/images/`에 있다(직접 생성한 PNG/JPEG, large.png는 64 KiB 초과).
 multipart 파트 바인딩은 설치된 Spring Framework 7.0.10(Boot 4.1.2)의 `@RequestPart`/`MultipartFile`을 사용한다.
 참고: [Spring Framework 7.0 multipart 문서](https://docs.spring.io/spring-framework/reference/7.0/web/webmvc/mvc-controller/ann-methods/multipart-forms.html).
+
+
+## 부모의 자녀 프로필 변경
+
+현재 같은 가족의 이용 가능한 부모는 `PATCH /api/v1/families/me/children/{id}`에서 자녀 사용자 ID를 대상으로 닉네임·사진을 각각 또는 함께 변경한다. JSON의 생략 필드는 유지하고 명시한 null·공란은 400이다. multipart는 필수 JSON `request`와 PNG/JPEG `file`을 받으며 URL·파일 동시 지정은 400이다. 사진 초기화·자녀 삭제는 지원하지 않는다. 실패 시 두 값을 함께 보존하며 가족 재조회 뒤 필요한 필드만 재시도한다. [입력별 계약](account-withdrawal.md)을 참고한다.

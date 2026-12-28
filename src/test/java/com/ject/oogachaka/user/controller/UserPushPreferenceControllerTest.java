@@ -1,5 +1,9 @@
 package com.ject.oogachaka.user.controller;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -85,20 +89,18 @@ class UserPushPreferenceControllerTest {
             mvc.perform(put(PATH).header("Authorization", ACCESS).contentType("application/json").content(body))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
         }
-        verifyNoInteractions(service);
+        verify(service, never()).updatePushPreference(anyLong(), any());
     }
 
-    // 인증 계정이 없으면 GET/PUT 모두 기존 USER_NOT_FOUND의 404 상태를 유지한다.
+    // 삭제되었거나 중지된 인증 계정은 업무 조회·변경 전에 AUTH_TOKEN_INVALID 401로 거부한다.
     @Test
-    void 존재하지_않는_계정의_오류_상태를_유지한다() throws Exception {
+    void 이용할_수_없는_계정은_인증_경계에서_거부한다() throws Exception {
         authenticate();
-        when(service.getPushPreference(7L)).thenThrow(new BusinessException(ErrorCode.USER_NOT_FOUND));
-        when(service.updatePushPreference(7L, new UserPushPreferenceRequest(false)))
-            .thenThrow(new BusinessException(ErrorCode.USER_NOT_FOUND));
+        doThrow(new BusinessException(ErrorCode.AUTH_TOKEN_INVALID)).when(service).requireAvailable(7L);
         mvc.perform(get(PATH).header("Authorization", ACCESS))
-            .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("USER_NOT_FOUND"));
+            .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTH_TOKEN_INVALID"));
         mvc.perform(put(PATH).header("Authorization", ACCESS).contentType("application/json").content("{\"enabled\":false}"))
-            .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("USER_NOT_FOUND"));
+            .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTH_TOKEN_INVALID"));
     }
 
     private void authenticate() {

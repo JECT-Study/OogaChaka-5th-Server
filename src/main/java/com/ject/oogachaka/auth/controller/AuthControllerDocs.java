@@ -23,12 +23,12 @@ public interface AuthControllerDocs {
         @Parameter(description = "브라우저가 보내는 Origin. 공식 웹의 Google·Kakao 로그인은 고정 웹 콜백을 사용한다.") String origin);
 
     @Operation(summary = "소셜 로그인 완료",
-        description = "제공자 콜백 URL로 받은 code와 state로 로그인하고 앱 토큰을 발급한다. 첫 로그인이면 자동 가입한다.\n\n"
+        description = "제공자 콜백 URL로 받은 code와 state로 로그인하고 앱 토큰을 발급한다. 첫 로그인이면 자동 가입한다. 탈퇴한 소셜 연결은 재사용하지 않고 새 사용자 ID로 가입하며 이전 가족·기록·보상은 승계하지 않는다. 동시 가입 409 DUPLICATE_USER 또는 탈퇴 경합 409 CONFLICT이면 새 state와 code로 로그인을 다시 시작한다.\n\n"
             + "provider는 GOOGLE, KAKAO, NAVER 중 하나이며 대소문자를 구분하지 않는다.")
     ApiResponse<SocialLoginResponse> socialLogin(SocialLoginRequest request);
 
     @Operation(summary = "토큰 갱신",
-        description = "refresh로 새 access·refresh를 발급한다. 보낸 refresh는 더 이상 쓸 수 없으므로 응답의 refresh로 바로 교체한다.")
+        description = "refresh로 새 access·refresh를 발급한다. 보낸 refresh는 더 이상 쓸 수 없으므로 응답의 refresh로 바로 교체한다. 탈퇴 또는 마지막 보호자 탈퇴로 중지된 계정은 모든 기기의 기존 refresh를 401 AUTH_TOKEN_INVALID로 거부하며 다시 갱신해 복구할 수 없다.")
     ApiResponse<TokenResponse> refresh(RefreshTokenRequest request);
 
     @Operation(summary = "로그아웃",

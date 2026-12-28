@@ -8,8 +8,8 @@ import static org.mockito.Mockito.when;
 
 import com.ject.oogachaka.global.crypto.HmacPurpose;
 import com.ject.oogachaka.global.crypto.HmacService;
-import com.ject.oogachaka.notification.dto.PushRegistrationRequest;
 import com.ject.oogachaka.notification.dto.PushRegistrationDeleteRequest;
+import com.ject.oogachaka.notification.dto.PushRegistrationRequest;
 import com.ject.oogachaka.notification.entity.DeviceToken;
 import com.ject.oogachaka.notification.enums.DevicePlatform;
 import com.ject.oogachaka.notification.repository.DeviceTokenRepository;
@@ -31,6 +31,9 @@ class PushRegistrationServiceTest {
 
     @Mock
     private DeviceTokenRepository repository;
+
+    @Mock
+    private com.ject.oogachaka.user.service.UserService userService;
 
     @InjectMocks
     private PushRegistrationService service;
