@@ -1,7 +1,5 @@
 FROM eclipse-temurin:17-jre-jammy
 
-LABEL com.ject.oogachaka.account-policy="withdrawal-v1"
-
 WORKDIR /app
 
 COPY build/libs/oogachaka-0.0.1-SNAPSHOT.jar app.jar
@@ -10,6 +8,8 @@ COPY build/libs/oogachaka-0.0.1-SNAPSHOT.jar app.jar
 RUN mkdir -p /app/data/market-images && chown -R 10001:10001 /app/data
 
 USER 10001:10001
+
+LABEL com.ject.oogachaka.account-policy="withdrawal-v1"
 
 EXPOSE 8080
 
