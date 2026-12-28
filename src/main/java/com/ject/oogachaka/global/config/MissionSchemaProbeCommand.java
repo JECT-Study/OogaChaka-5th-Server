@@ -84,7 +84,8 @@ public final class MissionSchemaProbeCommand {
                     : "\"" + inspection.missionTimelineCapability() + "\"")
                 + ",\"timelineV15\":" + inspection.timeline().applied()
                 + ",\"timelineV15Possible\":" + inspection.timeline().possible()
-                + ",\"timelineState\":\"" + inspection.timeline().status() + "\"}";
+                + ",\"timelineState\":\"" + inspection.timeline().status()
+                + "\",\"timelineAbsenceProven\":" + inspection.timeline().absenceProven() + "}";
         }
     }
 

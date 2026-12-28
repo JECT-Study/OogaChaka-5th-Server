@@ -21,7 +21,7 @@ final class MissionTimelineSchemaInspection {
     private static final String SHA256 = "310d430b780bae8bef624b4f92cdd8244858713dd3542622076d75b52a289273";
     private static final int CHECKSUM = -1780045290;
     private static final String TABLES = "('mission_timeline_counter','mission_timeline_item')";
-    record State(boolean applied, boolean possible, boolean accountPossible) {
+    record State(boolean applied, boolean possible, boolean accountPossible, boolean absenceProven) {
         String status() { return applied ? "complete" : possible ? "pending" : "absent"; }
     }
 
@@ -32,9 +32,16 @@ final class MissionTimelineSchemaInspection {
         boolean resource = approvedResource(readonly.getConfiguration().getClassLoader());
         boolean possible = false, account = false;
         Integer predecessorChecksum = null;
+        Map<String, String> required = new HashMap<>(Map.of("13", "V13__add_mission_policy_and_soft_delete.sql",
+            "13.1", "V13_1__add_mission_condition_version.sql"));
         for (var migration : readonly.info().all()) {
             if (migration.getVersion() == null) continue;
             var version = migration.getVersion();
+            String normalized = version.toString().replace('_', '.');
+            if (required.containsKey(normalized)) {
+                if (!required.get(normalized).equals(migration.getScript())) throw invalid();
+                required.remove(normalized);
+            }
             if (version.compareTo(MigrationVersion.fromVersion("15")) > 0) throw invalid();
             if (version.compareTo(MigrationVersion.fromVersion("14")) == 0) {
                 account = true;
@@ -46,16 +53,19 @@ final class MissionTimelineSchemaInspection {
                 possible = true;
             }
         }
-        if (resource != possible || (possible && (!Objects.equals(1170336307, predecessorChecksum)
-            || !MissionTimelineCapabilityProbe.VERSION.equals(capability)))) throw invalid();
+        // 클래스패스 지문만 맞고 실제 위치·접두·접미사 설정에서 필수 파일이 제외되는 우회를 막는다.
+        if (!required.isEmpty()) throw invalid();
+        validateCapabilityPair(resource, possible, capability, predecessorChecksum);
         boolean tables = hasTables(connection);
-        if (exists(connection, "SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND "
+        boolean visible = triggerVisibility(connection);
+        if ((possible || tables || applied.containsKey("15")) && !visible) throw invalid();
+        if (visible && exists(connection, "SELECT 1 FROM information_schema.triggers WHERE trigger_schema=DATABASE() AND "
             + "(trigger_name='mission_hist_timeline_insert' OR event_object_table IN "
             + "('mission_hist','mission_timeline_counter','mission_timeline_item')) LIMIT 1")) throw invalid();
         var current = applied.get("15");
         if (current == null) {
             if (tables) throw invalid();
-            return new State(false, possible, account);
+            return new State(false, possible, account, visible);
         }
         var v13 = applied.get("13");
         var v131 = applied.get("13.1");
@@ -64,7 +74,51 @@ final class MissionTimelineSchemaInspection {
             || !(v13.rank() < v131.rank() && v131.rank() < v14.rank() && v14.rank() < current.rank())) throw invalid();
         verifyStructure(connection);
         verifyRecentSnapshot(connection);
-        return new State(true, true, account);
+        return new State(true, true, account, false);
+    }
+
+    static void validateCapabilityPair(boolean resource, boolean resolved, String capability, Integer predecessorChecksum) {
+        if (resource != resolved || (capability != null && !resource)
+            || (resolved && (!Objects.equals(1170336307, predecessorChecksum)
+            || !MissionTimelineCapabilityProbe.VERSION.equals(capability)))) throw invalid();
+    }
+
+    private static boolean triggerVisibility(Connection connection) {
+        try (var statement = connection.createStatement()) {
+            statement.setQueryTimeout(10);
+            String database;
+            try (var rows = statement.executeQuery("SELECT DATABASE()")) {
+                if (!rows.next() || rows.getString(1) == null) return false;
+                database = rows.getString(1);
+            }
+            List<String> grants = new ArrayList<>();
+            try (var rows = statement.executeQuery("SHOW GRANTS")) {
+                while (rows.next()) grants.add(rows.getString(1));
+            }
+            return visibleTriggerScope(grants, database);
+        } catch (java.sql.SQLException failure) {
+            // 권한 조회 실패를 잔여 트리거 0건으로 해석하지 않는다. 계정·권한 원문도 노출하지 않는다.
+            return false;
+        }
+    }
+
+    static boolean visibleTriggerScope(List<String> grants, String database) {
+        String quoted = "`" + database.replace("`", "``") + "`";
+        Set<String> visible = new java.util.HashSet<>();
+        var grant = Pattern.compile("^GRANT (.+?) ON (.+?) TO .+$");
+        for (String value : grants) {
+            var match = grant.matcher(value);
+            if (!match.matches()) continue;
+            boolean trigger = java.util.Arrays.stream(match.group(1).split(","))
+                .map(String::trim).anyMatch(part -> part.equals("TRIGGER") || part.equals("ALL PRIVILEGES"));
+            if (!trigger) continue;
+            String scope = match.group(2);
+            if (scope.equals("*.*") || scope.equals(quoted + ".*")) return true;
+            for (String table : List.of("mission_hist", "mission_timeline_counter", "mission_timeline_item")) {
+                if (scope.equals(quoted + ".`" + table + "`")) visible.add(table);
+            }
+        }
+        return visible.size() == 3;
     }
 
     static boolean approvedResource(ClassLoader loader) throws Exception {
@@ -148,7 +202,7 @@ final class MissionTimelineSchemaInspection {
                 + "JOIN information_schema.check_constraints c ON c.constraint_schema=t.constraint_schema AND c.constraint_name=t.constraint_name "
                 + "WHERE t.table_schema=DATABASE() AND t.table_name IN " + TABLES + " AND t.constraint_type='CHECK'")) {
                 while (rows.next()) {
-                    if (!"YES".equals(rows.getString(3)) || checks.put(rows.getString(1), canonicalCheck(rows.getString(2))) != null) throw invalid();
+                    if (checks.put(rows.getString(1), canonicalEnforcedCheck(rows.getString(2), rows.getString(3))) != null) throw invalid();
                 }
             }
         }
@@ -160,13 +214,14 @@ final class MissionTimelineSchemaInspection {
                 + " AND text IS NOT NULL AND CHAR_LENGTH(text) BETWEEN 1 AND 1000)")))) throw invalid();
     }
 
-    private static void verifyRecentSnapshot(Connection connection) throws Exception {
+    static void verifyRecentSnapshot(Connection connection) throws Exception {
         boolean autoCommit = connection.getAutoCommit();
         int isolation = connection.getTransactionIsolation();
-        if (!autoCommit) throw invalid();
+        // 이 검사만 소유한 새 연결의 앞선 읽기 트랜잭션을 종료한다. 호출자 쓰기를 커밋하지 않는다.
+        if (!autoCommit) connection.rollback();
         try {
             connection.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
-            connection.setAutoCommit(false);
+            if (autoCommit) connection.setAutoCommit(false);
             // 각 원본의 기본 키 역순 최대 64개만 조사하고 연결은 고유·기본 키로 조회한다.
             if (exists(connection, "SELECT 1 FROM (SELECT * FROM mission_hist ORDER BY id DESC LIMIT 64) h "
                 + "LEFT JOIN mission_timeline_item i ON i.history_id=h.id LEFT JOIN mission m ON m.id=h.mission_id "
@@ -180,7 +235,7 @@ final class MissionTimelineSchemaInspection {
                 + "WHERE c.last_sequence<>COALESCE((SELECT MAX(i.sequence_no) FROM mission_timeline_item i WHERE i.mission_id=c.mission_id),0) LIMIT 1")) throw invalid();
         } finally {
             connection.rollback();
-            connection.setAutoCommit(autoCommit);
+            if (autoCommit) connection.setAutoCommit(true);
             connection.setTransactionIsolation(isolation);
         }
     }
@@ -194,6 +249,11 @@ final class MissionTimelineSchemaInspection {
 
     static String canonicalCheck(String expression) {
         return new CheckParser(expression).parse();
+    }
+
+    static String canonicalEnforcedCheck(String expression, String enforced) {
+        if (!"YES".equals(enforced)) throw invalid();
+        return canonicalCheck(expression);
     }
 
     private record Node(String operator, List<Node> children, String atom) {
@@ -210,7 +270,8 @@ final class MissionTimelineSchemaInspection {
     }
 
     private static final class CheckParser {
-        private static final Pattern TOKEN = Pattern.compile("'(?:''|[^'])*'|>=|<=|<>|!=|[a-zA-Z_][a-zA-Z_0-9]*|[0-9]+|[=><(),]");
+        // 실측 JDBC의 5C27 구분 기호는 승인된 네 리터럴에만 허용한다. 다른 역슬래시는 지우지 않는다.
+        private static final Pattern TOKEN = Pattern.compile("\\\\'(?:HISTORY|TEXT|PARENT|CHILD)\\\\'|'(?:''|[^'\\\\])*'|>=|<=|<>|!=|[a-zA-Z_][a-zA-Z_0-9]*|[0-9]+|[=><(),]");
         private final List<String> tokens = new ArrayList<>();
         private int index;
         CheckParser(String value) {
@@ -222,6 +283,7 @@ final class MissionTimelineSchemaInspection {
                 String token = matcher.group();
                 end = matcher.end();
                 if (Set.of("_ascii", "_utf8mb4", "_utf8mb3", "_utf8").contains(token.toLowerCase(Locale.ROOT))) continue;
+                if (token.startsWith("\\'")) token = "'" + token.substring(2, token.length() - 2) + "'";
                 tokens.add(token.startsWith("'") ? token : token.toLowerCase(Locale.ROOT));
             }
             if (!expression.substring(end).isBlank()) throw invalid();

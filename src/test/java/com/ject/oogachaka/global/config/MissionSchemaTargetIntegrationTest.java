@@ -61,6 +61,43 @@ class MissionSchemaTargetIntegrationTest {
         assertThat(snapshot("db_b")).isEqualTo(beforeB);
     }
 
+    // 연결 자체가 서로 다른 DB인 사례는 같은 연결에서 스키마만 바꾼 대조와 분리한다.
+    @Test
+    void 서로_다른_실제_연결_DB는_첫_쓰기_전에_차단한다() throws Exception {
+        var app = new DriverManagerDataSource(url("db_a"), "root", MYSQL.getPassword());
+        Flyway flyway = Flyway.configure().dataSource(url("db_b"), "root", MYSQL.getPassword()).load();
+        try (var a = app.getConnection(); var b = flyway.getConfiguration().getDataSource().getConnection();
+             var sa = a.createStatement(); var sb = b.createStatement();
+             var ra = sa.executeQuery("SELECT DATABASE()"); var rb = sb.executeQuery("SELECT DATABASE()")) {
+            assertThat(ra.next()).isTrue();assertThat(rb.next()).isTrue();
+            assertThat(ra.getString(1)).isEqualTo("db_a");assertThat(rb.getString(1)).isEqualTo("db_b");
+        }
+        var beforeA = snapshot("db_a");var beforeB = snapshot("db_b");
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.inspect(app, flyway))
+            .isInstanceOf(IllegalStateException.class).hasMessage("대상 DB 불일치");
+        assertThatThrownBy(() -> MissionSchemaMigrationConfig.migrateAfterInspection(app, flyway))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("기동을 중단");
+        assertThat(snapshot("db_a")).isEqualTo(beforeA);assertThat(snapshot("db_b")).isEqualTo(beforeB);
+    }
+
+    // 명명 설정 때문에 승인 파일이 실제 이관 목록에서 빠지면 빈 DB도 기동시키지 않는다.
+    @ParameterizedTest
+    @ValueSource(strings = {"prefix", "suffix"})
+    void 실제_대상에서_필수_이관이_제외되면_차단한다(String option) throws Exception {
+        try (var connection = DriverManager.getConnection(url("db_b"), "root", MYSQL.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP DATABASE db_a");statement.execute("CREATE DATABASE db_a");
+        }
+        var configuration = Flyway.configure().dataSource(url("db_a"), "root", MYSQL.getPassword());
+        if (option.equals("prefix")) configuration.sqlMigrationPrefix("X");
+        else configuration.sqlMigrationSuffixes(".txt");
+        var beforeA = snapshot("db_a");var beforeB = snapshot("db_b");
+        var app = new DriverManagerDataSource(url("db_a"), "root", MYSQL.getPassword());
+        assertThatThrownBy(() -> MissionSchemaMigrationConfig.migrateAfterInspection(app, configuration.load()))
+            .isInstanceOf(IllegalStateException.class).hasMessageContaining("기동을 중단");
+        assertThat(snapshot("db_a")).isEqualTo(beforeA);assertThat(snapshot("db_b")).isEqualTo(beforeB);
+    }
+
     // 같은 연결·스키마라도 다른 이력 표를 선택하면 빈 DB의 첫 객체 생성 전에 중단해야 한다.
     @Test
     void 다른_이력_표는_빈_DB의_첫_쓰기_전에_차단한다() throws Exception {
