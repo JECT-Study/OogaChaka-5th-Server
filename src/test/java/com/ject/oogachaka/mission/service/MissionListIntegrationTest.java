@@ -22,7 +22,6 @@ import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
 import com.ject.oogachaka.mission.repository.MissionRepository;
 import com.ject.oogachaka.support.MySqlIntegrationTest;
 import com.ject.oogachaka.user.entity.User;
-import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -32,13 +31,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /** 실제 MySQL·Flyway·서비스로 가족 범위, 기간 조건, 이력 중복과 조회 불변을 검증한다. HTTP는 포함하지 않는다. */
 @Import({MissionService.class, MissionListIntegrationTest.FixedTime.class})
@@ -50,7 +51,6 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
     @Autowired private MissionService service;
     @Autowired private MissionRepository missions;
     @Autowired private MissionHistoryRepository histories;
-    @Autowired private EntityManager entityManager;
     @MockitoBean private CharacterService characterService;
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -125,64 +125,82 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
         assertThat(committedPoint(f.child())).isZero();
     }
 
-    // NULL 기간을 모든 조회에서 제외하고 ID·양 경계·상태를 보존한다. 조회 중 변경도 DB에 반영해 검출하도록 쓰기 트랜잭션에서 비교한다.
+    // 커밋된 NULL 기간을 실제 서비스 readOnly 경계로 조회하고, 독립 JDBC 스냅샷의 ID·양 경계·상태를 보존한다.
     @Test
-    @Transactional
     void 불완전한_기간은_정상_미션의_목록과_요약을_깨뜨리지_않는다() {
         Fixture f = fixture();
-        List<Long> incomplete = newTransaction().execute(tx -> {
-            Mission noStart = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
-            ReflectionTestUtils.setField(noStart, "startAt", null);
-            Mission noEnd = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
-            ReflectionTestUtils.setField(noEnd, "endAt", null);
-            Mission neither = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
-            ReflectionTestUtils.setField(neither, "startAt", null);
-            ReflectionTestUtils.setField(neither, "endAt", null);
-            Mission proposal = missions.save(Mission.propose(f.family(), f.child(), "합성 기간 누락 제안", null, TODAY, TODAY, 0));
-            ReflectionTestUtils.setField(proposal, "endAt", null);
-            Mission rejected = missions.save(Mission.propose(f.family(), f.child(), "합성 기간 누락 반려", null, TODAY, TODAY, 0));
-            rejected.rejectRegistration();
-            ReflectionTestUtils.setField(rejected, "endAt", null);
-            return List.of(noStart.getId(), noEnd.getId(), neither.getId(), proposal.getId(), rejected.getId());
-        });
-        entityManager.flush();
-        entityManager.clear();
-        Map<Long, MissionPeriodSnapshot> before = snapshotPeriods(incomplete);
-        assertThat(before.keySet()).containsExactlyInAnyOrderElementsOf(incomplete);
-        for (Long actor : List.of(f.parent(), f.child(), f.sibling())) {
-            for (MissionListView view : new MissionListView[]{null, MissionListView.ALL, MissionListView.IN_PROGRESS, MissionListView.ENDED}) {
-                List<Long> list = ids(actor, NO_DATE, view);
-                assertThat(list).doesNotContainAnyElementsOf(incomplete);
-                assertThat(list).hasSize(view == null ? 7 : view == MissionListView.ALL ? 6 : 3);
-                assertThat(service.getMissionSummary(actor, NO_DATE, view).total())
-                    .isEqualTo(view == null || view == MissionListView.ALL ? 6 : 3);
+        try {
+            List<Long> incomplete = newTransaction().execute(tx -> {
+                Mission noStart = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
+                ReflectionTestUtils.setField(noStart, "startAt", null);
+                Mission noEnd = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
+                ReflectionTestUtils.setField(noEnd, "endAt", null);
+                Mission neither = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
+                ReflectionTestUtils.setField(neither, "startAt", null);
+                ReflectionTestUtils.setField(neither, "endAt", null);
+                Mission proposal = missions.save(Mission.propose(f.family(), f.child(), "합성 기간 누락 제안", null, TODAY, TODAY, 0));
+                ReflectionTestUtils.setField(proposal, "endAt", null);
+                Mission rejected = missions.save(Mission.propose(f.family(), f.child(), "합성 기간 누락 반려", null, TODAY, TODAY, 0));
+                rejected.rejectRegistration();
+                ReflectionTestUtils.setField(rejected, "endAt", null);
+                return List.of(noStart.getId(), noEnd.getId(), neither.getId(), proposal.getId(), rejected.getId());
+            });
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            assertThat(AopUtils.isAopProxy(service)).isTrue();
+            Map<Long, MissionPeriodSnapshot> before = snapshotPeriods(incomplete);
+            assertThat(before.keySet()).containsExactlyInAnyOrderElementsOf(incomplete);
+            for (Long actor : List.of(f.parent(), f.child(), f.sibling())) {
+                for (MissionListView view : new MissionListView[]{null, MissionListView.ALL, MissionListView.IN_PROGRESS, MissionListView.ENDED}) {
+                    List<Long> list = ids(actor, NO_DATE, view);
+                    assertThat(list).doesNotContainAnyElementsOf(incomplete);
+                    assertThat(list).hasSize(view == null ? 7 : view == MissionListView.ALL ? 6 : 3);
+                    assertThat(service.getMissionSummary(actor, NO_DATE, view).total())
+                        .isEqualTo(view == null || view == MissionListView.ALL ? 6 : 3);
+                }
             }
-        }
-        MissionSearchRequest datedTodos = new MissionSearchRequest(TODAY, List.of(MissionStatus.TODO));
-        assertThat(ids(f.parent(), datedTodos, null)).containsExactly(f.siblingTodo());
-        assertThat(service.getMissionSummary(f.parent(), datedTodos, null))
-            .isEqualTo(new MissionSummaryResponse(1, 0, 1));
-        assertThat(ids(f.parent(), new MissionSearchRequest(null, List.of(MissionStatus.TODO)), MissionListView.ALL))
-            .containsExactly(f.expiredTodo(), f.future(), f.siblingTodo());
-        for (MissionStatus status : List.of(MissionStatus.PROPOSED, MissionStatus.PROPOSAL_REJECTED)) {
-            MissionSearchRequest proposals = new MissionSearchRequest(null, List.of(status));
-            assertThat(ids(f.parent(), proposals, null))
-                .containsExactly(status == MissionStatus.PROPOSED ? f.proposal() : f.proposalRejected());
-            assertThat(service.getMissionSummary(f.parent(), proposals, null))
+            MissionSearchRequest datedTodos = new MissionSearchRequest(TODAY, List.of(MissionStatus.TODO));
+            assertThat(ids(f.parent(), datedTodos, null)).containsExactly(f.siblingTodo());
+            assertThat(service.getMissionSummary(f.parent(), datedTodos, null))
                 .isEqualTo(new MissionSummaryResponse(1, 0, 1));
-            assertThat(ids(f.parent(), proposals, MissionListView.ALL)).isEmpty();
-            assertThat(service.getMissionSummary(f.parent(), proposals, MissionListView.ALL).total()).isZero();
+            assertThat(ids(f.parent(), new MissionSearchRequest(null, List.of(MissionStatus.TODO)), MissionListView.ALL))
+                .containsExactly(f.expiredTodo(), f.future(), f.siblingTodo());
+            for (MissionStatus status : List.of(MissionStatus.PROPOSED, MissionStatus.PROPOSAL_REJECTED)) {
+                MissionSearchRequest proposals = new MissionSearchRequest(null, List.of(status));
+                assertThat(ids(f.parent(), proposals, null))
+                    .containsExactly(status == MissionStatus.PROPOSED ? f.proposal() : f.proposalRejected());
+                assertThat(service.getMissionSummary(f.parent(), proposals, null))
+                    .isEqualTo(new MissionSummaryResponse(1, 0, 1));
+                assertThat(ids(f.parent(), proposals, MissionListView.ALL)).isEmpty();
+                assertThat(service.getMissionSummary(f.parent(), proposals, MissionListView.ALL).total()).isZero();
+            }
+            assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            Map<Long, MissionPeriodSnapshot> after = snapshotPeriods(incomplete);
+            assertThat(after.keySet()).containsExactlyInAnyOrderElementsOf(incomplete);
+            assertThat(after).containsExactlyInAnyOrderEntriesOf(before);
+        } finally {
+            deleteFixture(f);
         }
-        entityManager.flush();
-        entityManager.clear();
-        Map<Long, MissionPeriodSnapshot> after = snapshotPeriods(incomplete);
-        assertThat(after.keySet()).containsExactlyInAnyOrderElementsOf(incomplete);
-        assertThat(after).containsExactlyInAnyOrderEntriesOf(before);
     }
 
     private Map<Long, MissionPeriodSnapshot> snapshotPeriods(List<Long> missionIds) {
-        return missions.findAllById(missionIds).stream().collect(Collectors.toUnmodifiableMap(Mission::getId,
-            m -> new MissionPeriodSnapshot(m.getId(), m.getStartAt(), m.getEndAt(), m.getStatus())));
+        return new NamedParameterJdbcTemplate(dataSource).query(
+                "select id, start_at, end_at, status from mission where id in (:ids)", Map.of("ids", missionIds),
+                (row, index) -> new MissionPeriodSnapshot(row.getLong("id"), row.getObject("start_at", LocalDateTime.class),
+                    row.getObject("end_at", LocalDateTime.class), MissionStatus.valueOf(row.getString("status"))))
+            .stream().collect(Collectors.toUnmodifiableMap(MissionPeriodSnapshot::id, snapshot -> snapshot));
+    }
+
+    private void deleteFixture(Fixture fixture) {
+        NamedParameterJdbcTemplate jdbc = new NamedParameterJdbcTemplate(dataSource);
+        Map<String, Object> parameters = Map.of("familyId", fixture.family(),
+            "userIds", List.of(fixture.parent(), fixture.child(), fixture.sibling()));
+        newTransaction().executeWithoutResult(tx -> {
+            jdbc.update("delete from mission_hist where mission_id in (select id from mission where family_id = :familyId)", parameters);
+            jdbc.update("delete from mission where family_id = :familyId", parameters);
+            jdbc.update("delete from family_member where family_id = :familyId", parameters);
+            jdbc.update("delete from family where id = :familyId", parameters);
+            jdbc.update("delete from users where id in (:userIds)", parameters);
+        });
     }
 
     private List<Long> ids(Long userId, MissionSearchRequest request, MissionListView view) {
