@@ -140,16 +140,18 @@ public class MissionService {
 
     @Transactional
     public MissionResponse requestCompletion(Long userId, Long missionId, MissionCompletionRequest request) {
-        return requestCompletion(userId, missionId, request.message(), request.imageUrl(), null);
+        return requestCompletion(userId, missionId, request.message(), request.imageUrl(), null, request.expectedConditionVersion());
     }
 
     @Transactional
     public MissionResponse requestCompletion(Long userId, Long missionId, MissionCompletionUploadRequest request, MultipartFile file) {
-        return requestCompletion(userId, missionId, request.message(), null, file);
+        return requestCompletion(userId, missionId, request.message(), null, file, request.expectedConditionVersion());
     }
 
-    private MissionResponse requestCompletion(Long userId, Long missionId, String message, String imageUrl, MultipartFile file) {
+    private MissionResponse requestCompletion(Long userId, Long missionId, String message, String imageUrl, MultipartFile file,
+        Long expectedConditionVersion) {
         Mission mission = getMissionForAssignedChild(userId, missionId);
+        mission.validateConditionVersion(expectedConditionVersion);
         if (ImageUrls.isProtected(imageUrl)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }

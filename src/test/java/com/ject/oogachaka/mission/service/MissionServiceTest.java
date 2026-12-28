@@ -532,6 +532,64 @@ class MissionServiceTest {
         verifyNoInteractions(missionRepository, historyRepository, imageService, events, pointService, characterService);
     }
 
+    // 잠금 뒤 버전이 다르거나 빠지면 두 인증 경로 모두 사진·상태·이력·알림·지급 전에 중단한다.
+    @Test
+    void 수정된_조건의_누락과_옛_버전은_부작용_없이_거절한다() {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        Mission mission = todoMission(MISSION);
+        mission.updateBeforeFirstCompletion("변경", null, null, null, null, null);
+        stubLockedMission(mission);
+        MultipartFile file = mock(MultipartFile.class);
+        for (Long version : java.util.Arrays.asList(null, 0L)) {
+            assertError(() -> service.requestCompletion(CHILD, MISSION,
+                new MissionCompletionRequest("old.jpg", "옛 사진", version)), ErrorCode.MISSION_CONDITIONS_CHANGED);
+            assertError(() -> service.requestCompletion(CHILD, MISSION,
+                new MissionCompletionUploadRequest("옛 사진", version), file), ErrorCode.MISSION_CONDITIONS_CHANGED);
+        }
+        assertThat(mission.getStatus()).isEqualTo(MissionStatus.TODO);
+        assertThat(mission.getFirstCompletionRequestedAt()).isNull();
+        assertThat(mission.getConditionVersion()).isEqualTo(1);
+        assertThat(mission.getRewardPoint()).isEqualTo(30);
+        verifyNoInteractions(historyRepository, imageService, events, pointService, characterService);
+    }
+
+    // 재조회한 최신 버전은 두 인증 경로에서 한 번 수락하고 같은 요청 재시도는 중복 이력·사진을 남기지 않는다.
+    @ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void 최신_조건을_확인한_인증만_한_번_수락한다(boolean upload) {
+        stubRequester(CHILD, FamilyRole.CHILD);
+        Mission mission = todoMission(MISSION);
+        mission.updateBeforeFirstCompletion("변경", null, null, null, null, null);
+        stubLockedMission(mission);
+        MultipartFile file = mock(MultipartFile.class);
+        if (upload) when(imageService.store(CHILD, file)).thenReturn("proof-id");
+        Runnable request = () -> {
+            if (upload) service.requestCompletion(CHILD, MISSION, new MissionCompletionUploadRequest(null, 1L), file);
+            else service.requestCompletion(CHILD, MISSION, new MissionCompletionRequest("proof.jpg", null, 1L));
+        };
+        request.run();
+        assertError(request::run, ErrorCode.MISSION_INVALID_STATUS);
+        assertThat(mission.getStatus()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
+        verify(historyRepository).save(any(MissionHistory.class));
+        if (upload) verify(imageService).store(CHILD, file);
+        else verifyNoInteractions(imageService);
+        verifyNoInteractions(pointService, characterService);
+    }
+
+    // 구버전 쓰기로 담당자가 비면 생성자나 같은 가족 부모라는 이유만으로 수정·삭제 권한을 복원하지 않는다.
+    @Test
+    void 담당자가_없는_과거_행은_임의로_복구하지_않는다() {
+        stubRequester(PARENT, FamilyRole.PARENT);
+        Mission mission = todoMission(MISSION);
+        ReflectionTestUtils.setField(mission, "assignedParentId", null);
+        stubLockedMission(mission);
+        assertError(() -> service.updateMission(PARENT, MISSION,
+            new MissionUpdateRequest("변경", null, null, null, null, null)), ErrorCode.FORBIDDEN);
+        assertError(() -> service.deleteMission(PARENT, MISSION), ErrorCode.FORBIDDEN);
+        assertThat(mission.getAssignedParentId()).isNull();
+        verifyNoInteractions(historyRepository, imageService, events, pointService, characterService);
+    }
+
     private User user(Long id, String nickname) {
         User user = User.create(nickname);
         ReflectionTestUtils.setField(user, "id", id);

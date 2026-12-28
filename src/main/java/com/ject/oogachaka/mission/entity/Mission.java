@@ -15,6 +15,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Objects;
 import java.util.List;
 import lombok.AccessLevel;
 import lombok.AllArgsConstructor;
@@ -51,6 +52,9 @@ public class Mission extends BaseTimeEntity {
     private Long assignedChildId;
 
     private Long assignedParentId;
+
+    @Column(nullable = false)
+    private long conditionVersion;
 
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
@@ -124,7 +128,12 @@ public class Mission extends BaseTimeEntity {
     public void approveRegistration(LocalDate startDate, Long parentId, MissionDifficulty confirmedDifficulty) {
         validateStatus(MissionStatus.PROPOSED);
         validatePeriod(startDate, getEndDate());
+        boolean changed = confirmedDifficulty != null && confirmedDifficulty != difficulty;
+        validateVersionCapacity(changed);
         changePolicy(null, confirmedDifficulty, null);
+        if (changed) {
+            conditionVersion++;
+        }
         assignedParentId = parentId;
         startAt = startDate.atStartOfDay();
         status = MissionStatus.TODO;
@@ -141,7 +150,16 @@ public class Mission extends BaseTimeEntity {
         MissionCategory category, MissionDifficulty difficulty, Long rewardPoint) {
         validateEditable();
         validatePeriod(getStartDate(), endDate == null ? getEndDate() : endDate);
+        boolean changed = (title != null && !Objects.equals(title, this.title))
+            || (content != null && !Objects.equals(content, this.content))
+            || (endDate != null && !endDate.equals(getEndDate()))
+            || (category != null && category != this.category)
+            || (difficulty != null && difficulty != this.difficulty);
+        validateVersionCapacity(changed);
         changePolicy(category, difficulty, rewardPoint);
+        if (changed) {
+            conditionVersion++;
+        }
         if (title != null) {
             this.title = title;
         }
@@ -190,9 +208,29 @@ public class Mission extends BaseTimeEntity {
         MissionCategory category, MissionDifficulty difficulty, Long rewardPoint) {
         validateStatus(MissionStatus.PROPOSAL_REJECTED);
         validatePeriod(startDate, endDate);
+        boolean changed = !Objects.equals(title, this.title) || !Objects.equals(content, this.content)
+            || !endDate.equals(getEndDate()) || (category != null && category != this.category)
+            || (difficulty != null && difficulty != this.difficulty);
+        validateVersionCapacity(changed);
         changePolicy(category, difficulty, rewardPoint);
+        if (changed) {
+            conditionVersion++;
+        }
         updateDetails(title, content, startDate, endDate, this.rewardPoint);
         status = MissionStatus.PROPOSED;
+    }
+
+    private void validateVersionCapacity(boolean changed) {
+        if (changed && conditionVersion == Long.MAX_VALUE) {
+            throw new BusinessException(ErrorCode.MISSION_INVALID_STATUS);
+        }
+    }
+
+    // 클라이언트가 확인한 조건만 비교한다. 사진 촬영 시점이나 사진 내용 자체를 증명하지 않는다.
+    public void validateConditionVersion(Long expectedConditionVersion) {
+        if (expectedConditionVersion == null ? conditionVersion != 0 : expectedConditionVersion != conditionVersion) {
+            throw new BusinessException(ErrorCode.MISSION_CONDITIONS_CHANGED);
+        }
     }
 
     public void requestCompletion() {

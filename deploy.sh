@@ -25,6 +25,9 @@ MARKET_IMAGE_VOLUME="oogachaka-market-images"
 MARKET_IMAGE_DIR="/app/data/market-images"
 # 롤백 때만 쓰는 Compose 추가 설정. Compose가 docker-compose.yml과 함께 자동으로 읽는다.
 MARKET_IMAGE_OVERRIDE="docker-compose.override.yml"
+# 실행 설정 백업과 별도로 보존하는 단조로운 미션 스키마 경계다.
+MISSION_SCHEMA_STATE="$DEST/.mission-schema-state.json"
+SCHEMA_GUARD="$SOURCE/deployment-schema-guard.py"
 
 if [ "$EUID" -ne 0 ]; then
     echo "[deploy] 관리자 권한으로 실행해야 합니다." >&2
@@ -289,6 +292,38 @@ restore_legacy_container() {
     return "$result"
 }
 
+# 호환성 판정 실패 때 새 앱과 보관 앱 모두 다시 쓰거나 스케줄을 실행하지 않도록 멈춘다.
+# 이 앱 배포가 직접 관리하는 컨테이너만 대상으로 삼는다.
+stop_schema_incompatible_apps() {
+    local current owner container result=0
+    current="$(find_app_container)" || result=1
+    for container in "$current" "$LEGACY_CONTAINER"; do
+        [ -n "$container" ] || continue
+        if [ "$container" != "$LEGACY_CONTAINER" ]; then
+            owner="$(container_owner "$container")" || { result=1; continue; }
+            if [ "$owner" != "$APP_PROJECT/app" ] && [ "$owner" != "app/app" ]; then
+                result=1
+                continue
+            fi
+        fi
+        docker update --restart=no "$container" >/dev/null || result=1
+        docker stop "$container" >/dev/null || result=1
+    done
+    return "$result"
+}
+
+rollback_schema_is_compatible() {
+    local previous_image
+    if [ -n "$LEGACY_CONTAINER" ]; then
+        previous_image="$(docker inspect --format '{{.Image}}' "$LEGACY_CONTAINER")" || return 1
+    else
+        prepare_rollback_image || return 1
+        previous_image="$(docker compose -p app --project-directory "$DEST" config --images app)" || return 1
+    fi
+    python3 "$SCHEMA_GUARD" allow-rollback --state "$MISSION_SCHEMA_STATE" \
+        --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image"
+}
+
 rollback() {
     local result="$1"
     trap - ERR
@@ -311,6 +346,13 @@ rollback() {
                 fi
             fi
         done
+
+        if [ "$restore_failed" != 0 ] || ! rollback_schema_is_compatible; then
+            stop_schema_incompatible_apps ||
+                echo "[deploy] 앱 중지 확인 실패. 외부 차단을 유지하고 수동 복구하세요." >&2
+            echo "[deploy] 비호환 또는 미확인 이미지의 복귀를 차단했습니다. 호환 이미지로 수동 복구하세요." >&2
+            exit "$result"
+        fi
 
         if [ -n "$LEGACY_CONTAINER" ]; then
             restore_legacy_container || restore_failed=1
@@ -409,6 +451,8 @@ if [ -n "$current_container" ]; then
 fi
 MARKET_IMAGES_IN_VOLUME=1
 
+# 신호가 이 직후 도착해도 구버전으로 복귀하지 않도록 기동 전에 영속 표식을 확정한다.
+python3 "$SCHEMA_GUARD" mark --state "$MISSION_SCHEMA_STATE" --runtime "$STAGE/.env.runtime"
 echo "[deploy] 컨테이너 갱신"
 docker compose -p "$APP_PROJECT" --project-directory "$DEST" up -d --no-deps app
 

@@ -485,7 +485,7 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
         }
     }
 
-    // 수정이 먼저면 바뀐 난이도 금액으로 인증하고, 인증이 먼저면 수정을 거절해 과거 약속을 보존한다.
+    // 수정이 먼저면 옛 조건 인증을 거절하고 재조회 후 수락하며, 인증이 먼저면 수정을 거절해 약속을 보존한다.
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void 수정과_첫_인증_경합은_인증_대상_보상을_고정한다(boolean updateFirst) throws Exception {
@@ -493,11 +493,19 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
         Long id = todo(family, 37);
         Runnable update = () -> missionService.updateMission(family.parent(), id,
             new MissionUpdateRequest("수정", null, null, MissionCategory.READING, MissionDifficulty.MEDIUM, null));
-        Runnable proof = () -> missionService.requestCompletion(family.child(), id, PROOF);
+        MissionCompletionRequest prepared = new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), 0L);
+        Runnable proof = () -> missionService.requestCompletion(family.child(), id, prepared);
         Throwable failure = runInLockOrder(updateFirst ? update : proof, updateFirst ? proof : update);
-        if (updateFirst) assertThat(failure).isNull();
-        else assertThat(failure).isInstanceOfSatisfying(BusinessException.class,
-            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.MISSION_INVALID_STATUS));
+        assertThat(failure).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getErrorCode()).isEqualTo(updateFirst
+                ? ErrorCode.MISSION_CONDITIONS_CHANGED : ErrorCode.MISSION_INVALID_STATUS));
+        if (updateFirst) {
+            assertThat(committedMission(id).getStatus()).isEqualTo(MissionStatus.TODO);
+            assertThat(histories(id)).hasSize(1);
+            long refreshed = missionService.getMission(family.child(), id).conditionVersion();
+            missionService.requestCompletion(family.child(), id,
+                new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), refreshed));
+        }
         missionService.decideCompletion(family.parent(), id, APPROVAL);
         long expected = updateFirst ? 300 : 37;
         assertRewarded(family, id, expected, expected, expProperties.getExpPerMissionMin());
@@ -562,7 +570,8 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
         Long id = todo(family, 0);
         missionService.updateMission(family.parent(), id,
             new MissionUpdateRequest("분류만 변경", null, null, MissionCategory.HOBBY, null, 0L));
-        missionService.requestCompletion(family.child(), id, PROOF);
+        missionService.requestCompletion(family.child(), id,
+            new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), 1L));
         missionService.decideCompletion(family.parent(), id, APPROVAL);
         assertError(() -> missionService.decideCompletion(family.parent(), id, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
         assertThat(committedMission(id).getRewardPoint()).isZero();
@@ -693,10 +702,52 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
         assertThat(committedMission(id).getCategory()).isEqualTo(MissionCategory.READING);
         assertThat(committedMission(id).getAssignedParentId()).isEqualTo(family.parent());
         assertThat(pointHistories(family.child())).isEmpty();
-        missionService.requestCompletion(family.child(), id, PROOF);
+        missionService.requestCompletion(family.child(), id,
+            new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), 1L));
         missionService.decideCompletion(family.parent(), id, APPROVAL);
         assertRewarded(family, id, 500, 500, expProperties.getExpPerMissionMin());
         assertError(() -> missionService.decideCompletion(family.parent(), id, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
+    }
+
+    // 실제 DB에서 두 인증 경로의 옛 버전·누락 거절이 사진·이력·잔액을 보존하고 최신 재시도만 수락되는지 확인한다.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 조건_충돌은_사진을_남기지_않고_재확인_후_재도전한다(boolean upload) throws Exception {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 37);
+        byte[] bytes = getClass().getResourceAsStream("/images/small.png").readAllBytes();
+        var file = new MockMultipartFile("file", "proof.png", "image/png", bytes);
+        missionService.updateMission(family.parent(), id, new MissionUpdateRequest("새 조건", null, null, null, null, null));
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        Long photos = jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class);
+        java.util.function.Consumer<Long> submit = version -> {
+            if (upload) missionService.requestCompletion(family.child(), id,
+                new MissionCompletionUploadRequest("인증", version), file);
+            else missionService.requestCompletion(family.child(), id,
+                new MissionCompletionRequest(PROOF.imageUrl(), "인증", version));
+        };
+        for (Long stale : java.util.Arrays.asList(null, 0L)) {
+            assertError(() -> submit.accept(stale), ErrorCode.MISSION_CONDITIONS_CHANGED);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class)).isEqualTo(photos);
+        assertThat(histories(id)).hasSize(1);
+        assertThat(committedMission(id).getStatus()).isEqualTo(MissionStatus.TODO);
+        assertThat(pointHistories(family.child())).isEmpty();
+        assertThat(committedPoint(family.child())).isZero();
+        assertThat(character(family).getExp()).isZero();
+        long refreshed = missionService.getMission(family.child(), id).conditionVersion();
+        submit.accept(refreshed);
+        missionService.decideCompletion(family.parent(), id, REJECTION);
+        int historyCount = histories(id).size();
+        Long retainedPhotos = jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class);
+        assertError(() -> submit.accept(0L), ErrorCode.MISSION_CONDITIONS_CHANGED);
+        assertThat(histories(id)).hasSize(historyCount);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class)).isEqualTo(retainedPhotos);
+        submit.accept(refreshed);
+        missionService.decideCompletion(family.parent(), id, APPROVAL);
+        assertRewarded(family, id, 37, 37, expProperties.getExpPerMissionMin());
+        assertError(() -> missionService.decideCompletion(family.parent(), id, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
+        assertThat(approvalCount(id)).isEqualTo(1);
     }
 
     private Long todo(FamilyIds family, long reward) {

@@ -37,6 +37,10 @@ def verify(document, combined=False):
     assert "rewardPoint" not in create.get("required", [])
     for name in ["MissionCreateRequest", "MissionUpdateRequest", "MissionResponse", "MissionDetailResponse"]:
         assert {"category", "difficulty"} <= schemas[name]["properties"].keys(), name
+    for name in ["MissionCompletionRequest", "MissionCompletionUploadRequest"]:
+        assert "expectedConditionVersion" in schemas[name]["properties"], name
+        assert "expectedConditionVersion" not in schemas[name].get("required", []), name
+    assert "conditionVersion" in schemas["MissionDetailResponse"]["properties"]
     assert "difficulty" in schemas["MissionDecisionRequest"]["properties"]
     assert {"categories", "difficulties"} <= schemas["MissionPolicyResponse"]["properties"].keys()
 

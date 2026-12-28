@@ -135,7 +135,7 @@ class MissionControllerTest {
         MissionUserResponse child = new MissionUserResponse(8L, "차카", FamilyRole.CHILD);
         OffsetDateTime instant = OffsetDateTime.parse("2026-11-22T07:00:00Z");
         when(service.getMission(7L, 10L)).thenReturn(new MissionDetailResponse(10L, "책 읽기", null, DATE, DATE,
-            30L, MissionStatus.VERIFICATION_REQUESTED, parent, child, null, "book.jpg", null, instant, "사진 보완", null, null, 7L));
+            30L, MissionStatus.VERIFICATION_REQUESTED, parent, child, null, "book.jpg", null, instant, "사진 보완", null, null, 7L, 0L));
         when(service.listMissionHistories(7L, 10L)).thenReturn(List.of(new MissionHistoryResponse(20L,
             MissionActionType.COMPLETION_REQUESTED, child, null, "book.jpg", instant)));
 
@@ -222,6 +222,27 @@ class MissionControllerTest {
         verify(service).listCompletionRequests(7L, new MissionSearchRequest(null, List.of(MissionStatus.COMPLETED)));
     }
 
+    // JSON과 multipart의 선택 버전이 같은 서비스 계약으로 전달되고 음수 버전은 MVC에서 거절된다.
+    @Test
+    void 두_사진_인증_경로의_선택_버전을_전달한다() throws Exception {
+        mvc.perform(post(MISSIONS + "/10/completion-requests").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"imageUrl\":\"proof.jpg\",\"expectedConditionVersion\":2}"))
+            .andExpect(status().isOk());
+        verify(service).requestCompletion(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(10L),
+            org.mockito.ArgumentMatchers.argThat((com.ject.oogachaka.mission.dto.MissionCompletionRequest request) -> request.expectedConditionVersion().equals(2L)));
+        var meta = new org.springframework.mock.web.MockMultipartFile("request", "", "application/json",
+            "{\"message\":\"완료\",\"expectedConditionVersion\":2}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var file = new org.springframework.mock.web.MockMultipartFile("file", "proof.png", "image/png", new byte[] {1});
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart(MISSIONS + "/10/completion-requests")
+                .file(meta).file(file)).andExpect(status().isOk());
+        verify(service).requestCompletion(org.mockito.ArgumentMatchers.eq(7L), org.mockito.ArgumentMatchers.eq(10L),
+            org.mockito.ArgumentMatchers.argThat((com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest request) -> request.expectedConditionVersion().equals(2L)),
+            org.mockito.ArgumentMatchers.any());
+        mvc.perform(post(MISSIONS + "/10/completion-requests").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"imageUrl\":\"proof.jpg\",\"expectedConditionVersion\":-1}"))
+            .andExpect(status().isBadRequest());
+    }
+
     private String createBody(String title, long rewardPoint) {
         return """
             {"title":"%s","endDate":"2026-11-22","rewardPoint":%d,"assignedChildId":8}
@@ -298,6 +319,9 @@ class MissionControllerTest {
             .andExpect(jsonPath("$.components.schemas.MissionCreateRequest.properties.difficulty").exists())
             .andExpect(jsonPath("$.components.schemas.MissionCreateRequest.required").value(containsInAnyOrder("title", "endDate")))
             .andExpect(jsonPath("$.components.schemas.MissionResponse.properties.category").exists())
-            .andExpect(jsonPath("$.components.schemas.MissionDetailResponse.properties.assignedParentId").exists());
+            .andExpect(jsonPath("$.components.schemas.MissionDetailResponse.properties.assignedParentId").exists())
+            .andExpect(jsonPath("$.components.schemas.MissionDetailResponse.properties.conditionVersion").exists())
+            .andExpect(jsonPath("$.components.schemas.MissionCompletionRequest.properties.expectedConditionVersion").exists())
+            .andExpect(jsonPath("$.components.schemas.MissionCompletionUploadRequest.properties.expectedConditionVersion").exists());
     }
 }

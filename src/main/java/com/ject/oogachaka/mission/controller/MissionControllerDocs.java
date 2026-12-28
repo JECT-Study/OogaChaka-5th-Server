@@ -35,6 +35,13 @@ import org.springframework.web.multipart.MultipartFile;
     + "조회·수정·삭제는 보상과 경험치를 지급하지 않는다. 반복 미션과 일반 문자 채팅은 후속 범위다.")
 public interface MissionControllerDocs {
 
+    String CONDITION_POLICY = " 인증 전 상세의 conditionVersion을 확인해 expectedConditionVersion으로 보낸다. "
+        + "선택 입력이지만 현재 버전 0일 때만 생략할 수 있다. 수정 이력 불명인 과거 행은 양수로 시작한다. "
+        + "누락 또는 불일치는 잠금 직후 사진 저장 전에 409 MISSION_CONDITIONS_CHANGED이며 상태·사진·이력·알림·보상은 바뀌지 않는다. "
+        + "409 뒤 상세 재조회 → 새 제목·내용·마감·분류·난이도·금액 확인 → 받은 버전과 사진으로 다시 제출한다. "
+        + "수정된 미션은 구버전의 버전 없는 요청을 거절한다. 미변경 버전 0의 기존 요청은 유지한다. "
+        + "단순 잠금만으로는 미리 준비한 사진의 조건을 비교할 수 없다. 조건 버전도 실제 사진 촬영 시점·내용을 증명하지 않는다. ";
+
     String READ_POLICY = " 삭제한 미션은 조회·요약·요청 목록에 포함하지 않고 상세·이력은 404 MISSION_NOT_FOUND다. "
         + "미션 목록·요청·상세 응답의 category는 8종이며 difficulty는 LOW/MEDIUM/HIGH 또는 과거 데이터 null이다. "
         + "rewardPoint가 저장된 약속 금액이며 기존 0점·비표준 금액을 선택지 표로 환산하지 않는다. "
@@ -68,7 +75,7 @@ public interface MissionControllerDocs {
             endDate는 기존 시작일 이상이어야 한다. 마감 뒤 제출 가능 여부와 경험치 규칙은 종전 그대로다.
             예: {"title":"책 두 권 읽기","category":"READING","difficulty":"MEDIUM"} → TODO, rewardPoint=300.
             예: 기존 0점 미션에서 {"title":"새 제목"} → rewardPoint=0, difficulty=null 유지.
-            인증과 경합해 인증이 먼저 커밋되면 409 MISSION_INVALID_STATUS. 수정을 먼저 마치면 자녀는 수정된 미션으로 인증한다.
+            인증과 경합해 인증이 먼저 커밋되면 409 MISSION_INVALID_STATUS. 수정을 먼저 마치면 옛 조건 버전 인증은 409로 거절하고 자녀가 새 조건을 재조회·확인해야 한다.
             성공 200 SUCCESS와 수정된 미션. 부모 외/다른 담당 부모 403 FORBIDDEN, 다른 가족·삭제·없는 ID 404 MISSION_NOT_FOUND.
             400 INVALID_REQUEST는 입력 수정 후 재시도, 400 INVALID_SCHEDULE_TIME은 마감일 수정 후 재시도한다.
             409는 상세 재조회 후 인증 절차를 이어가며 같은 PATCH를 반복하지 않는다. 성공 응답 유실 시 GET으로 결과 확인 후 필요할 때만 재시도한다.
@@ -150,17 +157,25 @@ public interface MissionControllerDocs {
         description = "담당 자녀가 사진으로 인증하면 TODO 또는 REJECTED가 VERIFICATION_REQUESTED로 바뀐다. "
             + "마감 후 제출도 종전처럼 가능하다. 첫 인증 시각·사진·요청 이력을 보존하며 이후 부모 수정·삭제는 409다. "
             + "담당 자녀가 아니면 403 FORBIDDEN, 삭제/다른 가족/없는 미션은 404 MISSION_NOT_FOUND, 상태 충돌은 409 MISSION_INVALID_STATUS다. "
-            + "응답 유실 시 상세의 최근 인증을 확인하며 중복 제출 409를 무조건 재시도하지 않는다.",
+            + "응답 유실 시 상세의 최근 인증을 확인하며 중복 제출 409를 무조건 재시도하지 않는다." + CONDITION_POLICY,
+        responses = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", useReturnTypeSchema = true),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "조건 변경은 재조회·확인 후 재제출; 상태 충돌은 최근 인증 재조회",
+                content = @Content(examples = @ExampleObject(name = "미션_조건_재확인", value = "{\"code\":\"MISSION_CONDITIONS_CHANGED\",\"message\":\"미션 조건을 다시 조회하고 확인한 뒤 인증해 주세요.\",\"data\":null}")))},
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<MissionResponse> requestCompletion(Long userId, Long id, MissionCompletionRequest request);
 
     @Operation(summary = "사진 파일로 완료 인증 요청·재도전",
         description = "multipart/form-data의 request(application/json: message 선택)와 file(필수 PNG/JPEG, 1~5242880바이트)을 보낸다. "
             + "같은 가족의 담당 자녀만 TODO·REJECTED에서 요청할 수 있다. 상태·이력·이미지는 함께 커밋/롤백되며 보상은 부모 승인 때만 지급한다. "
-            + "예: request={message:완료했어요}와 file=proof.png → 200 VERIFICATION_REQUESTED와 보호 이미지 URL. "
+            + "예: 상세 conditionVersion=1 확인 후 request={message:완료했어요,expectedConditionVersion:1}와 file=proof.png → 200 VERIFICATION_REQUESTED와 보호 이미지 URL. "
             + "마감 뒤 인증도 기존처럼 허용한다. 삭제가 먼저면 404로 사진을 저장하지 않으며 인증이 먼저면 부모 수정·삭제는 409다. "
             + "잘못된 사진은 400 INVALID_REQUEST, 크기 초과 413 IMAGE_TOO_LARGE, 형식 415 UNSUPPORTED_MEDIA_TYPE으로 원상태를 유지한다. "
-            + "사진을 수정 후 재요청하고 응답 유실은 상세의 최근 인증을 확인한다. 409 중복 인증은 반복하지 않는다.",
+            + "사진을 수정 후 재요청하고 응답 유실은 상세의 최근 인증을 확인한다. 409 중복 인증은 반복하지 않는다." + CONDITION_POLICY,
+        responses = {
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", useReturnTypeSchema = true),
+            @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "409", description = "조건 변경은 재조회·확인 후 재제출; 상태 충돌은 최근 인증 재조회",
+                content = @Content(examples = @ExampleObject(name = "미션_조건_재확인", value = "{\"code\":\"MISSION_CONDITIONS_CHANGED\",\"message\":\"미션 조건을 다시 조회하고 확인한 뒤 인증해 주세요.\",\"data\":null}")))},
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     ApiResponse<MissionResponse> uploadCompletionImage(@Parameter(hidden = true) Long userId, Long id,
         MissionCompletionUploadRequest request, MultipartFile file);

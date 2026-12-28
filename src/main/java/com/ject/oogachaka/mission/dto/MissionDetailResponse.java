@@ -29,7 +29,8 @@ public record MissionDetailResponse(
     @Schema(description = "가장 최근 등록 또는 인증 반려 사유", example = "사진을 다시 찍어 주세요.") String rejectionReason,
     @Schema(description = "분류. 기존 미분류는 OTHER", example = "READING") MissionCategory category,
     @Schema(description = "기존 데이터는 null. 실제 지급액은 rewardPoint", example = "LOW") MissionDifficulty difficulty,
-    @Schema(description = "담당 부모 ID. 승인 전 또는 과거 근거 부재는 null", example = "41") Long assignedParentId) {
+    @Schema(description = "담당 부모 ID. 승인 전 또는 과거 근거 부재는 null", example = "41") Long assignedParentId,
+    @Schema(description = "인증할 때 expectedConditionVersion으로 돌려줄 현재 조건 버전. 0만 구버전 누락 허용, 양수는 재조회·확인 후 필수", example = "1") long conditionVersion) {
 
     public static MissionDetailResponse of(Mission mission, User creator, User child, MissionHistory completion,
                                            String rejectionReason) {
@@ -39,7 +40,7 @@ public record MissionDetailResponse(
             toOffsetDateTime(mission.getCompletedAt()), completion == null ? null : completion.getImageUrl(),
             completion == null ? null : completion.getMessage(),
             completion == null ? null : toOffsetDateTime(completion.getCreatedAt()), rejectionReason,
-            mission.getCategory(), mission.getDifficulty(), mission.getAssignedParentId());
+            mission.getCategory(), mission.getDifficulty(), mission.getAssignedParentId(), mission.getConditionVersion());
     }
 
     // 앱이 현지 시각으로 변환할 수 있도록 저장 기준인 서버 JVM 시간대의 오프셋을 붙인다.

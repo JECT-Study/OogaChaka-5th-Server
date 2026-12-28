@@ -59,12 +59,23 @@ class MissionPolicyMigrationIntegrationTest {
                 assertThat(rows.getString("difficulty")).isNull();
                 assertThat(rows.getObject("assigned_parent_id", Long.class)).isEqualTo(parents[index]);
                 assertThat(rows.getTimestamp("deleted_at")).isNull();
+                assertThat(rows.getLong("condition_version")).isEqualTo(1);
                 if (index == 3) assertThat(rows.getTimestamp("first_completion_requested_at").toLocalDateTime())
                     .isEqualTo(java.time.LocalDateTime.of(2026, 12, 20, 10, 0));
                 else assertThat(rows.getTimestamp("first_completion_requested_at")).isNull();
                 index++;
             }
             assertThat(index).isEqualTo(4);
+            // 이후 구버전 형식으로 새 행을 쓰면 기본 버전은 0이고 담당자 누락은 별도로 복구해야 한다.
+            statement.executeUpdate("""
+                INSERT INTO mission(id,family_id,created_user_id,assigned_child_id,title,start_at,end_at,reward_point,status,created_at,updated_at)
+                VALUES (14,1,1,2,'이관 이후',NOW(),NOW(),100,'TODO',NOW(),NOW())
+                """);
+            try (var inserted = statement.executeQuery("SELECT condition_version,assigned_parent_id FROM mission WHERE id=14")) {
+                assertThat(inserted.next()).isTrue();
+                assertThat(inserted.getLong("condition_version")).isZero();
+                assertThat(inserted.getObject("assigned_parent_id")).isNull();
+            }
         }
     }
 }
