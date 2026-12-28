@@ -1,5 +1,3 @@
--- 이전 수정 여부를 증명할 이력이 없으므로 기존 행은 모두 최신 조건 확인이 필요한 양수로 시작한다.
-ALTER TABLE mission ADD COLUMN condition_version BIGINT NOT NULL DEFAULT 1;
-
--- 이관 이후 생성되는 행만 미변경 버전 0을 기본으로 사용한다.
-ALTER TABLE mission ALTER COLUMN condition_version SET DEFAULT 0;
+-- 같은 DB의 V13 미적용을 확인하고 쓰기·스케줄·구버전 복귀를 차단한 연속 첫 전환에만 적용한다.
+-- 이미 존재하는 조건 버전이나 양수를 초기화하는 복구 SQL이 아니다.
+ALTER TABLE mission ADD COLUMN condition_version BIGINT NOT NULL DEFAULT 0;
