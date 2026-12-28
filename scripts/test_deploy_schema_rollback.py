@@ -107,8 +107,16 @@ elif command=='docker':
             account_v14=(os.environ.get('ACCOUNT_V14')=='1' or
                 (root/'starts').exists() and os.environ.get('AFTER_BOOT_ACCOUNT_V14')=='1' or
                 (root/'copy-failed').exists() and os.environ.get('AFTER_COPY_FAILURE_ACCOUNT_V14')=='1')
-            print('MISSION_SCHEMA_PROBE='+json.dumps({'state':state,'databaseFingerprint':identity,
-                'configurationFingerprint':configuration,'accountV14':account_v14,'accountV14Possible':os.environ.get('ACCOUNT_POSSIBLE')=='1' or account_v14}))
+            previous=os.environ.get('APP_IMAGE')==os.environ['PREVIOUS_IMAGE']
+            timeline_applied=os.environ.get('TIMELINE_APPLIED')=='1' or (root/'starts').exists() and os.environ.get('AFTER_BOOT_TIMELINE_APPLIED')=='1'
+            timeline_possible=os.environ.get('PREVIOUS_TIMELINE_RESOURCE' if previous else 'TIMELINE_POSSIBLE')=='1'
+            capability=os.environ.get('PREVIOUS_TIMELINE_CAPABILITY' if previous else 'TARGET_TIMELINE_CAPABILITY') or None
+            proof=json.dumps({'state':state,'databaseFingerprint':identity,
+                'configurationFingerprint':configuration,'accountV14':account_v14,'accountV14Possible':os.environ.get('ACCOUNT_POSSIBLE')=='1' or account_v14,
+                'timelineV15':bool(timeline_applied),'timelineV15Possible':timeline_possible,'missionTimelineCapability':capability})
+            if os.environ.get('DUPLICATE_PREVIOUS_CAPABILITY' if previous else 'DUPLICATE_TARGET_CAPABILITY')=='1':
+                proof=proof[:-1]+',"missionTimelineCapability":"mission-text-timeline-v1"}'
+            print('MISSION_SCHEMA_PROBE='+proof)
         if 'up' in args:
             path=root/'starts';count=int(path.read_text())+1 if path.exists() else 1;path.write_text(str(count))
             running.write_text('true')
@@ -196,8 +204,8 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
             self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
             stopped=next(i for i,(c,a) in enumerate(calls) if c=='docker' and a and a[0]=='stop')
             audits=[i for i,(c,a) in enumerate(calls) if c=='docker' and 'run' in a]
-            self.assertGreaterEqual(len(audits),2)
-            self.assertLess(audits[0],stopped);self.assertLess(stopped,audits[1])
+            self.assertGreaterEqual(sum(index<stopped for index in audits),2)
+            self.assertTrue(any(index>stopped for index in audits))
             record=json.loads((root/'app/.mission-schema-state.json').read_text());self.assertEqual(record['epoch'],CAPABILITY)
 
     # 실제 이관 전 실패만 구버전 복귀를 허용하고 감사 부재나 대상 불일치는 기동하지 않는다.
@@ -429,6 +437,54 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         self.assertNotEqual(second.returncode,0);self.assertEqual(starts,[])
         self.assertFalse(any(c=='docker' and a and a[0] in ('update','stop') for c,a in calls))
         self.assertEqual((root/'policy').read_text(),'no')
+
+    # 미래 판별의 프로토콜 모의이며 SQL 성공 검증이 아니다. 대상 기능 누락·불일치·중복은 정지 전에 막는다.
+    def test_timeline_target_requires_own_exact_capability_before_stop(self):
+        for capability,duplicate in [('',False),('other',False),('mission-text-timeline-v1',True)]:
+            with self.subTest(capability=capability,duplicate=duplicate):
+                root,env=self.fixture(DB_STATE='complete',ACCOUNT_V14='1',TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',
+                    TIMELINE_POSSIBLE='1',TARGET_TIMELINE_CAPABILITY=capability,
+                    DUPLICATE_TARGET_CAPABILITY='1' if duplicate else '0')
+                result,calls,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+                self.assertFalse(any(c=='docker' and a and a[0] in ('update','stop') for c,a in calls))
+
+    # 대상 응답을 복귀 이미지의 기능으로 대용하지 않고 복귀 이미지 자신의 리소스·완료·버전을 모두 요구한다.
+    def test_timeline_rollback_requires_independent_image_proof(self):
+        cases=[('',True,False),('other',True,False),('mission-text-timeline-v1',False,False),
+               ('mission-text-timeline-v1',True,True),('mission-text-timeline-v1',True,False)]
+        for capability,resource,duplicate in cases:
+            with self.subTest(capability=capability,resource=resource,duplicate=duplicate):
+                root,env=self.fixture(DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',ACCOUNT_V14='1',
+                    PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',
+                    TIMELINE_POSSIBLE='1',AFTER_BOOT_TIMELINE_APPLIED='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1',
+                    PREVIOUS_TIMELINE_CAPABILITY=capability,PREVIOUS_TIMELINE_RESOURCE='1' if resource else '0',
+                    DUPLICATE_PREVIOUS_CAPABILITY='1' if duplicate else '0')
+                result,calls,starts=self.deploy(root,env);self.assertNotEqual(result.returncode,0)
+                allowed=capability=='mission-text-timeline-v1' and resource and not duplicate
+                self.assertEqual(len(starts),2 if allowed else 1)
+                self.assertEqual((root/'running').read_text(),'true' if allowed else 'false')
+                if allowed:
+                    probes=[a for c,a in calls if c=='docker' and a and a[0]=='compose' and 'run' in a]
+                    self.assertTrue(any(a[a.index('--project-directory')+1]==str(root/'app') for a in probes))
+
+    # 적용 가능 표식 후 아직 미완료인 첫 전환 실패는 기능이 있는 이전 이미지라도 자동 복귀하지 않는다.
+    def test_pending_timeline_failure_keeps_apps_stopped(self):
+        root,env=self.fixture(DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',ACCOUNT_V14='1',
+            PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',
+            TIMELINE_POSSIBLE='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1',
+            PREVIOUS_TIMELINE_RESOURCE='1',PREVIOUS_TIMELINE_CAPABILITY='mission-text-timeline-v1')
+        result,_,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
+        self.assertFalse((root/'running').read_text()=='true')
+        self.assertTrue(json.loads((root/'app/.mission-schema-state.json').read_text())['timelineBoundary'])
+        # 새 표식 이전의 쓰기 불가 실패는 V14의 기존 안전한 복귀를 유지한다.
+        root,env=self.fixture(DB_STATE='complete',FAILURE_MODE='before-migration',ACCOUNT_V14='1',
+            PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',
+            TIMELINE_POSSIBLE='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1')
+        result,_,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
+        self.assertEqual((root/'running').read_text(),'true')
 
 
 if __name__=='__main__':

@@ -38,6 +38,17 @@ class MissionSchemaProbeCommandTest {
             true, completed(), false, true, false, true))).isEqualTo("complete");
     }
 
+    // 기존 정책이 완성됐더라도 승인하지 않은 후속 이력은 상한만 늘려 일괄 허용하지 않는다.
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"15", "16"})
+    void 미승인_후속_이력은_정상_기존_정책으로_우회하지_못한다(String version) {
+        var applied = new java.util.HashMap<>(completed());
+        applied.put("14", new MissionSchemaProbeCommand.Applied(15, "V14__account.sql"));
+        applied.put(version, new MissionSchemaProbeCommand.Applied(16, "V" + version + "__unapproved.sql"));
+        assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true,
+            applied, false, true, false, true));
+    }
+
     // 높은 우선순위의 설정이나 연결 정보 누락은 DB 접속을 시도하기 전 거절한다.
     @Test
     void 실제_설정을_입증할_수_없으면_접속하지_않는다() {

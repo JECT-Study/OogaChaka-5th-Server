@@ -44,6 +44,20 @@ def restart_policy(value):
     return {"Name": value["Name"], "MaximumRetryCount": value["MaximumRetryCount"]}
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("중복된 읽기 전용 판별 필드")
+        result[key] = value
+    return result
+
+
+def timeline_boundary(audit, prior=None):
+    return (audit.get("timelineV15") is True or audit.get("timelineV15Possible") is True
+            or (prior is not None and prior.get("timelineBoundary") is True))
+
+
 def prepare_previous(state, audit_path, runtime, image, previous_runtime, previous_dir, project, container, journal_path, deployment_id):
     # 기존 컨테이너가 있으면 파일과 실제 주입 설정 및 같은 DB의 읽기 전용 증명이 모두 필요하다.
     for name in ("docker-compose.yml", ".env", ".env.runtime"):
@@ -89,7 +103,8 @@ def prepare_previous(state, audit_path, runtime, image, previous_runtime, previo
     finally:
         if old_image is None: os.environ.pop("APP_IMAGE", None)
         else: os.environ["APP_IMAGE"] = old_image
-    for field in ("databaseFingerprint", "state", "accountV14", "accountV14Possible"):
+    for field in ("databaseFingerprint", "state", "accountV14", "accountV14Possible",
+                  "timelineV15", "timelineV15Possible", "missionTimelineCapability"):
         if first.get(field) != proof.get(field):
             raise ValueError("기존 설치의 실제 DB 복구 근거 불일치")
     identity = {"containerId": docker("inspect", "--format", "{{.Id}}", container),
@@ -209,6 +224,8 @@ def precheck_image(state_path, project_dir, project, image):
                 or not isinstance(state.get("accountBoundary"), bool)
                 or not re.fullmatch("[0-9a-f]{64}", str(state.get("configurationFingerprint", "")))):
             raise ValueError("불완전한 경계 표식")
+        if "timelineBoundary" in state and not isinstance(state["timelineBoundary"], bool):
+            raise ValueError("불명 타임라인 경계")
 
 
 def audit_database(state_path, audit_path, runtime, project_dir, project, image, stopped_containers,
@@ -237,13 +254,19 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
     lines = [line.removeprefix("MISSION_SCHEMA_PROBE=") for line in output.splitlines() if line.startswith("MISSION_SCHEMA_PROBE=")]
     if len(lines) != 1:
         raise ValueError("실제 DB 감사 결과 없음")
-    proof = json.loads(lines[0])
-    if (proof.get("state") not in ("fresh", "pre-v13", "complete")
+    proof = json.loads(lines[0], object_pairs_hook=unique_object)
+    if (not isinstance(proof, dict) or proof.get("state") not in ("fresh", "pre-v13", "complete")
             or not re.fullmatch("[0-9a-f]{64}", str(proof.get("databaseFingerprint", "")))
             or not isinstance(proof.get("accountV14"), bool)
             or not isinstance(proof.get("accountV14Possible"), bool)
+            or not isinstance(proof.get("timelineV15"), bool)
+            or not isinstance(proof.get("timelineV15Possible"), bool)
+            or (proof.get("timelineV15") is True and proof.get("timelineV15Possible") is not True)
+            or proof.get("missionTimelineCapability") not in (None, "mission-text-timeline-v1")
             or proof.get("configurationFingerprint") != database_fingerprint(runtime)):
         raise ValueError("대상 DB와 실행 설정 일치 미확인")
+    if timeline_boundary(proof) and proof.get("missionTimelineCapability") != "mission-text-timeline-v1":
+        raise ValueError("타임라인 대상 이미지의 실행 기능 미확인")
     prior = read_state(state_path)
     prior_account_unknown = prior is not None and prior.get("accountBoundary") is not False
     if (proof["accountV14"] or proof["accountV14Possible"] or prior_account_unknown) and docker("image", "inspect", "--format",
@@ -256,6 +279,8 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
             raise ValueError("이전 기동 시도 이후 첫 전환 재시도는 수동 복구 필요")
         if prior.get("databaseFingerprint") != proof["databaseFingerprint"]:
             raise ValueError("기존 경계와 실제 대상 DB 불일치")
+        if prior.get("timelineBoundary") is True and proof["timelineV15"] is not True:
+            raise ValueError("타임라인 기동 시도 이후 미완료·미확인 상태")
     if preflight_audit:
         # 정지 전 자료는 같은 실행의 비교 전용이다. 기동·복귀 승인을 대신하거나 시간 제한을 공유하지 않는다.
         first = read_state(preflight_audit)
@@ -265,7 +290,8 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
             raise ValueError("정지 전 비교 자료의 실행·설정 미확인")
         fields = ("databaseFingerprint", "configurationFingerprint")
         if not (recovery and prior is not None and prior.get("deploymentId") == deployment_id):
-            fields += ("state", "accountV14", "accountV14Possible")
+            fields += ("state", "accountV14", "accountV14Possible", "timelineV15", "timelineV15Possible",
+                       "missionTimelineCapability")
         if any(first.get(field) != proof.get(field) for field in fields):
             raise ValueError("정지 전후 대상 또는 이관 상태 변경")
     record = dict(proof, format=2, issuedAt=time.time(), image=image, quiesced=not preflight, deploymentId=deployment_id)
@@ -295,10 +321,12 @@ def mark_start(path, runtime, audit_path, image):
     account_boundary = audit["accountV14"] or audit["accountV14Possible"]
     if prior is not None and prior.get("accountBoundary") is not False:
         account_boundary = True
-    write_state(path, dict(audit, epoch=CAPABILITY, phase="attempted", accountBoundary=account_boundary))
+    write_state(path, dict(audit, epoch=CAPABILITY, phase="attempted", accountBoundary=account_boundary,
+                          timelineBoundary=timeline_boundary(audit, prior)))
 
 
-def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_image):
+def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_image,
+                     previous_dir=None, project=None):
     audit = checked_audit(audit_path, runtime, target_image)
     if database_fingerprint(previous_runtime) != database_fingerprint(runtime):
         return False
@@ -309,8 +337,39 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
     prior = read_state(path)
     account_required = audit["accountV14"] or (prior is not None and prior.get("accountBoundary") is not False)
     # 기동 뒤 감사가 V14 이전처럼 보여도 영속 경계를 낮추지 않는다. 탈퇴 기능 활성 설정과는 별개다.
-    return not account_required or docker("image", "inspect", "--format",
-        '{{index .Config.Labels "com.ject.oogachaka.account-policy"}}', image) == "withdrawal-v1"
+    if account_required and docker("image", "inspect", "--format",
+            '{{index .Config.Labels "com.ject.oogachaka.account-policy"}}', image) != "withdrawal-v1":
+        return False
+    if audit.get("timelineV15") is True or (prior is not None and prior.get("timelineBoundary") is True):
+        # 대기·가능성만으로는 복귀하지 않는다. 실제 복귀 이미지의 독립적인 완료 판별이 필요하다.
+        if audit.get("timelineV15") is not True or not previous_dir or not project:
+            return False
+        repository = target_image.split("@", 1)[0]
+        candidates = json.loads(docker("image", "inspect", "--format", "{{json .RepoDigests}}", image))
+        candidates = [value for value in candidates if isinstance(value, str)
+                      and value.startswith(repository + "@sha256:") and immutable(value)]
+        if "@" in image:
+            candidates = [value for value in candidates if value == image]
+        if len(candidates) != 1:
+            return False
+        previous_image = candidates[0]
+        if docker("image", "inspect", "--format", "{{.Id}}", image) != docker("image", "inspect", "--format", "{{.Id}}", previous_image):
+            return False
+        old_image = os.environ.get("APP_IMAGE")
+        try:
+            os.environ["APP_IMAGE"] = previous_image
+            proof = audit_database(path, str(Path(audit_path).with_name("rollback-image-audit.json")),
+                previous_runtime, previous_dir, project, previous_image, [])
+        finally:
+            if old_image is None: os.environ.pop("APP_IMAGE", None)
+            else: os.environ["APP_IMAGE"] = old_image
+        if (proof.get("state") != "complete" or proof.get("timelineV15") is not True
+                or proof.get("timelineV15Possible") is not True
+                or proof.get("missionTimelineCapability") != "mission-text-timeline-v1"
+                or any(proof.get(field) != audit.get(field) for field in
+                       ("databaseFingerprint", "configurationFingerprint", "accountV14", "timelineV15"))):
+            return False
+    return True
 
 
 def main():
@@ -352,7 +411,8 @@ def main():
             mark_start(args.state, args.runtime, args.audit, args.image)
             return 0
         if (args.mode == "allow-rollback" and args.previous_runtime and args.target_image
-                and rollback_allowed(args.state, args.runtime, args.previous_runtime, args.image, args.audit, args.target_image)):
+                and rollback_allowed(args.state, args.runtime, args.previous_runtime, args.image, args.audit, args.target_image,
+                                     args.previous_project_dir, args.project)):
             return 0
     except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
         pass

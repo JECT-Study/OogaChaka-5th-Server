@@ -410,7 +410,8 @@ rollback_schema_is_compatible() {
     stop_schema_incompatible_apps || return 1
     audit_schema_database rollback || return 1
     python3 "$SCHEMA_GUARD" allow-rollback --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
-        --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image" --target-image "$IMAGE"
+        --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image" --target-image "$IMAGE" \
+        --previous-project-dir "$DEST" --project app
 }
 
 rollback() {

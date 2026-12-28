@@ -23,6 +23,7 @@ public final class MissionSchemaProbeCommand {
     record Snapshot(boolean mission, boolean otherTables, Set<String> policyColumns, boolean policyIndex,
                     Map<String, Applied> applied, boolean failed, boolean versionColumn,
                     boolean validVersionColumn, boolean invalidValues, boolean checksumsValid) { }
+    private record Inspection(String state, String missionTimelineCapability) { }
 
     private MissionSchemaProbeCommand() { }
 
@@ -72,12 +73,16 @@ public final class MissionSchemaProbeCommand {
             String target = identity(app);
             if (!target.equals(identity(migration))) throw new IllegalStateException("대상 DB 불일치");
             Flyway flyway = configured(flywayUrl, flywayUser, flywayPassword);
-            String state = inspect(migration, flyway);
+            Inspection inspection = inspect(migration, flyway);
             String configuration = digest(String.join("\0", appUrl, appUser, flywayUrl, flywayUser));
-            return "{\"state\":\"" + state + "\",\"databaseFingerprint\":\"" + digest(target)
+            return "{\"state\":\"" + inspection.state() + "\",\"databaseFingerprint\":\"" + digest(target)
                 + "\",\"configurationFingerprint\":\"" + configuration
                 + "\",\"accountV14\":" + hasV14(migration)
-                + ",\"accountV14Possible\":" + accountBoundary(flyway) + "}";
+                + ",\"accountV14Possible\":" + accountBoundary(flyway)
+                + ",\"missionTimelineCapability\":" + (inspection.missionTimelineCapability() == null ? "null"
+                    : "\"" + inspection.missionTimelineCapability() + "\"")
+                // 최종 승인 전에는 후속 이관을 기존 검사에서 차단하므로 이 응답은 V15 이전에만 생성된다.
+                + ",\"timelineV15\":false,\"timelineV15Possible\":false}";
         }
     }
 
@@ -92,15 +97,16 @@ public final class MissionSchemaProbeCommand {
             application.setReadOnly(true);
             migration.setReadOnly(true);
             if (!identity(application).equals(identity(migration))) throw new IllegalStateException("대상 DB 불일치");
-            return inspect(migration, flyway);
+            return inspect(migration, flyway).state();
         }
     }
 
-    private static String inspect(Connection migration, Flyway flyway) throws Exception {
+    private static Inspection inspect(Connection migration, Flyway flyway) throws Exception {
         String target = identity(migration);
         String database = target.substring(target.indexOf('\0') + 1);
         var configuration = flyway.getConfiguration();
         validateTargetSchemas(database, configuration.getDefaultSchema(), configuration.getSchemas(), configuration.getInitSql());
+        String timelineCapability = MissionTimelineCapabilityProbe.inspect(configuration.getClassLoader());
         verifyResources(flyway);
         if (!org.flywaydb.core.api.MigrationVersion.LATEST.equals(flyway.getConfiguration().getTarget())
             || flyway.getConfiguration().isOutOfOrder()) throw new IllegalStateException("연속 이관 설정 필요");
@@ -108,9 +114,10 @@ public final class MissionSchemaProbeCommand {
         // pending만 제외하는 읽기 전용 검증 사본이다. 실제 migrate 설정은 변경하지 않는다.
         boolean checksums = readOnlyFlyway(flyway).validateWithResult().validationSuccessful;
         accountBoundary(flyway);
-        return classify(new Snapshot(snapshot.mission(), snapshot.otherTables(), snapshot.policyColumns(),
+        String state = classify(new Snapshot(snapshot.mission(), snapshot.otherTables(), snapshot.policyColumns(),
             snapshot.policyIndex(), snapshot.applied(), snapshot.failed(), snapshot.versionColumn(),
             snapshot.validVersionColumn(), snapshot.invalidValues(), checksums));
+        return new Inspection(state, timelineCapability);
     }
 
     /** 연결 DB뿐 아니라 Flyway가 실제 선택하거나 생성할 스키마도 같은 대상이어야 한다. */
