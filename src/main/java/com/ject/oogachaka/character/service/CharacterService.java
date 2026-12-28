@@ -1,8 +1,10 @@
 package com.ject.oogachaka.character.service;
 
 import com.ject.oogachaka.character.config.CharacterExpProperties;
+import com.ject.oogachaka.character.config.CharacterGachaProperties;
 import com.ject.oogachaka.character.dto.CharacterCreateResponse;
 import com.ject.oogachaka.character.dto.CharacterDetailResponse;
+import com.ject.oogachaka.character.dto.CharacterGachaResponse;
 import com.ject.oogachaka.character.dto.CharacterItemResponse;
 import com.ject.oogachaka.character.dto.CharacterNameResponse;
 import com.ject.oogachaka.character.dto.CharacterPurchaseResponse;
@@ -59,7 +61,7 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 캐릭터 생성·조회·이름·인벤토리·장착과 소품 1회 구매, 경험치 가산.
+ * 캐릭터 생성·조회·이름·인벤토리·장착과 소품 1회 구매·가챠 뽑기, 경험치 가산.
  * 미션 보상받기 화면은 구현하지 않는다. 지급 쪽은 grantMissionExp 또는 increaseExp를 호출한다.
  */
 @Service
@@ -68,6 +70,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class CharacterService {
 
     static final String PURCHASE_SCOPE = "CHARACTER_ITEM_PURCHASE";
+    static final String GACHA_SCOPE = "CHARACTER_ITEM_GACHA";
+    /** 가챠 요청에는 본문이 없으므로 멱등 지문은 상수다. 서버 가격 설정에 묶지 않아 가격이 바뀌어도 재요청이 충돌하지 않는다. */
+    static final String GACHA_FINGERPRINT = "gacha";
     private static final Sort NEWEST = Sort.by(Sort.Order.desc("createdAt"), Sort.Order.desc("id"));
 
     private final CharacterRepository characterRepository;
@@ -79,6 +84,7 @@ public class CharacterService {
     private final FamilyService familyService;
     private final IdempotencyService idempotencyService;
     private final CharacterExpProperties characterExpProperties;
+    private final CharacterGachaProperties characterGachaProperties;
     private final RandomGenerator characterExpRandom;
     private final EntityManager entityManager;
 
@@ -236,6 +242,30 @@ public class CharacterService {
     }
 
     /**
+     * 판매 중이고 아직 보유하지 않은 소품 하나를 균등하게 뽑아 지급하고 가챠 가격만큼 포인트를 차감한다.
+     * 멱등 키가 없으면 매 요청이 새 뽑기다. 키가 있으면 UUID여야 하고, 같은 키의 재요청은 저장된 최초 응답을 돌려준다.
+     * 요청 본문이 없으므로 멱등 지문은 상수({@value #GACHA_FINGERPRINT})다. 서버 가챠 가격 설정이 배포 중이나 뒤에 바뀌어도
+     * 같은 키의 재요청은 충돌 없이 최초 응답(당시 차감 금액 포함)을 그대로 받는다.
+     * READ COMMITTED로 실행한다. 사용자 행 잠금으로 같은 사용자의 뽑기·구매를 직렬화하고, 보유 소품은 잠금 조회로 읽어
+     * 앞서 커밋된 지급을 보고 같은 소품의 중복 지급과 이중 차감을 막는다. gap lock이 없어 다른 사용자와 데드락도 없다.
+     * 이미 열린 트랜잭션 안에서 부르면 격리 수준 지정은 무시되고 바깥 격리 수준을 따른다. 보유 소품 잠금 조회는 바깥이
+     * REPEATABLE READ여도 현재 읽기라 중복 지급을 막지만, 다른 사용자와의 데드락 위험은 돌아온다.
+     */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public CharacterGachaResponse draw(Long userId, String idempotencyKey) {
+        requireChild(userId);
+        String key = idempotencyKey == null ? null : normalizeIdempotencyKey(idempotencyKey);
+        // 멱등 기록 조회 전에 잠근다. 같은 키의 동시 요청이 앞선 커밋을 기다렸다가 저장된 응답을 받는다.
+        userService.lockUser(userId);
+        long price = characterGachaProperties.getPrice();
+        if (key == null) {
+            return drawOnce(userId, price);
+        }
+        return idempotencyService.execute(userId, GACHA_SCOPE, key, GACHA_FINGERPRINT,
+            CharacterGachaResponse.class, () -> drawOnce(userId, price));
+    }
+
+    /**
      * 보상받기에서 호출한다. 금액은 설정 범위(기본 8~12, 양끝 포함)에서 균등하게 뽑은 정수다.
      * 단계가 바뀌면 evolved가 true이고, 알을 벗어나면 hatchedAt을 한 번 기록한다.
      * 같은 트랜잭션에서 먼저 읽은 깨끗한 캐릭터는 잠근 뒤 최신 커밋 값으로 다시 읽는다. 잠금 전 미반영 변경은 지우지 않는다.
@@ -295,6 +325,31 @@ public class CharacterService {
             userId, item.getPrice(), PointReason.CHARACTER_PURCHASE, PointReferenceType.CHARACTER, inventory.getId());
         return new CharacterPurchaseResponse(
             inventory.getId(), item.getId(), item.getPrice(), ledger.balance(), OffsetDateTime.now(ZoneOffset.UTC));
+    }
+
+    /**
+     * draw가 사용자 행을 잠근 뒤 호출한다. 뽑을 소품이 없으면 포인트를 차감하기 전에 거절한다.
+     * 보유 소품은 잠금 조회로 읽어 바깥 트랜잭션의 스냅샷과 관계없이 InnoDB가 현재 읽기를 하게 한다.
+     * 잔액이 부족하면 spend가 예외를 던지고 트랜잭션이 인벤토리 저장까지 되돌린다.
+     */
+    private CharacterGachaResponse drawOnce(Long userId, long price) {
+        getCharacter(userId, ErrorCode.CHARACTER_NOT_FOUND);
+        Set<Long> owned = characterInventoryRepository.findByUserIdForUpdate(userId).stream()
+            .map(CharacterInventory::getCharacterItemId)
+            .collect(Collectors.toUnmodifiableSet());
+        List<CharacterItem> candidates = characterItemRepository.findByActiveTrueOrderByIdAsc().stream()
+            .filter(item -> !owned.contains(item.getId()))
+            .toList();
+        if (candidates.isEmpty()) {
+            throw new BusinessException(ErrorCode.NO_DRAWABLE_CHARACTER_ITEM);
+        }
+        CharacterItem item = candidates.get(characterExpRandom.nextInt(candidates.size()));
+        CharacterInventory inventory = characterInventoryRepository.save(CharacterInventory.create(userId, item.getId()));
+        PointLedgerEntry ledger = pointService.spend(
+            userId, price, PointReason.CHARACTER_GACHA, PointReferenceType.CHARACTER, inventory.getId());
+        return new CharacterGachaResponse(
+            inventory.getId(), item.getId(), item.getName(), item.getDescription(), item.getImageUrl(), item.getEquipSlot(),
+            price, ledger.balance(), OffsetDateTime.now(ZoneOffset.UTC));
     }
 
     private List<EquipmentResponse> listEquipment(Character character) {

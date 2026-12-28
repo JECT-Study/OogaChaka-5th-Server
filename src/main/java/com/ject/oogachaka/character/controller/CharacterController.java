@@ -2,6 +2,7 @@ package com.ject.oogachaka.character.controller;
 
 import com.ject.oogachaka.character.dto.CharacterCreateResponse;
 import com.ject.oogachaka.character.dto.CharacterDetailResponse;
+import com.ject.oogachaka.character.dto.CharacterGachaResponse;
 import com.ject.oogachaka.character.dto.CharacterItemResponse;
 import com.ject.oogachaka.character.dto.CharacterNameRequest;
 import com.ject.oogachaka.character.dto.CharacterNameResponse;
@@ -114,5 +115,13 @@ public class CharacterController implements CharacterControllerDocs {
         CharacterPurchaseResponse purchased = characterService.purchase(userId, id, expectedPrice, idempotencyKey);
         return ResponseEntity.status(SuccessCode.CREATED.getHttpStatus())
             .body(ApiResponse.success(SuccessCode.CREATED, purchased));
+    }
+
+    @PostMapping("/api/v1/character-items/gacha")
+    public ResponseEntity<ApiResponse<CharacterGachaResponse>> draw(@AuthenticationPrincipal Long userId,
+                                                                     @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey) {
+        CharacterGachaResponse drawn = characterService.draw(userId, idempotencyKey);
+        return ResponseEntity.created(URI.create("/api/v1/characters/me/inventory"))
+            .body(ApiResponse.success(SuccessCode.CREATED, drawn));
     }
 }
