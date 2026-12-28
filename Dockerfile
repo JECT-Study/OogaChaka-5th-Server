@@ -1,5 +1,7 @@
 FROM eclipse-temurin:17-jre-jammy
 
+LABEL com.ject.oogachaka.account-policy="withdrawal-v1"
+
 WORKDIR /app
 
 COPY build/libs/oogachaka-0.0.1-SNAPSHOT.jar app.jar

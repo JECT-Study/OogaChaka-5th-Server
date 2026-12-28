@@ -61,6 +61,7 @@ imageElement.src = objectUrl;
 - 빈 파일은 400, 최대 크기는 **5,242,880바이트(5 MiB), 포함**이다. 파일 또는 전체 multipart 크기 초과는 413 `IMAGE_TOO_LARGE`다.
 - 전체 multipart 한도는 6,291,456바이트(파일 한도 + JSON·헤더 여유 1 MiB)다. 실제 request JSON 필드의 길이 검증은 그대로 적용한다.
 - 실제 디코딩한 형식과 선언된 Content-Type이 달라지거나, 손상·위장된 이미지이면 400 `INVALID_REQUEST`다. 허용하지 않는 Content-Type은 415 `UNSUPPORTED_MEDIA_TYPE`다.
+- JSON `request` 파트의 Content-Type도 `application/json`이어야 한다. 파트 형식 누락·미지원은 415이고, 파트 자체가 없거나 JSON이 깨지면 400이다.
 - 가로·세로 각각 1~4096픽셀이다. 헤더에서 크기를 먼저 확인하고 실제 픽셀 디코딩도 검증한다. 원본 바이트를 재인코딩하지 않는다.
 - 인증되지 않은 요청은 401, 역할·담당자 실패는 기존 403, 다른 가족/없는 미션은 기존 404, 미션 상태 충돌은 기존 409다.
 - `GET /api/v1/images/{id}`는 PNG/JPEG 원본 바이트·검증된 `Content-Type`·`Content-Length`·`Content-Disposition: inline`·`X-Content-Type-Options: nosniff`·`Cache-Control: no-store, private`를 반환한다. 오류는 기존 공통 JSON 형식이다.

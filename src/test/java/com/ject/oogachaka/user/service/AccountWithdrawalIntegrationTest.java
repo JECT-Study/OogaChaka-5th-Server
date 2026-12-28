@@ -65,6 +65,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.TransactionDefinition;
 
 /**
@@ -73,6 +74,7 @@ import org.springframework.transaction.TransactionDefinition;
  */
 @Import({UserWithdrawalService.class, UserProfileService.class, SocialAccountService.class,
     PushRegistrationService.class, TokenService.class, AccountWithdrawalIntegrationTest.TokenConfig.class})
+@TestPropertySource(properties = "app.account-withdrawal.enabled=true")
 class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
     @Autowired private UserWithdrawalService withdrawal;
     @Autowired private UserProfileService profiles;

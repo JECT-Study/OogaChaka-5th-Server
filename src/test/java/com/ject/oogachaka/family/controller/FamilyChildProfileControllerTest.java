@@ -137,6 +137,18 @@ class FamilyChildProfileControllerTest {
         verify(withdrawal).withdraw(7L);
     }
 
+    // 비활성 업무 오류는 공통 JSON의 503과 구별 가능한 코드·재시도 안내·null data로 응답한다.
+    @Test
+    void 비활성_탈퇴의_503_응답_계약을_유지한다() throws Exception {
+        authenticate();
+        doThrow(new BusinessException(ErrorCode.ACCOUNT_WITHDRAWAL_UNAVAILABLE)).when(withdrawal).withdraw(7L);
+        mvc.perform(delete("/api/v1/users/me").header("Authorization", "Bearer TEST_ACCESS"))
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.code").value("ACCOUNT_WITHDRAWAL_UNAVAILABLE"))
+            .andExpect(jsonPath("$.message").value(ErrorCode.ACCOUNT_WITHDRAWAL_UNAVAILABLE.getMessage()))
+            .andExpect(jsonPath("$.data").value(org.hamcrest.Matchers.nullValue()));
+    }
+
     // 탈퇴한 계정의 기존 access는 프로필 변경과 재탈퇴 모두에서 컨트롤러 진입 전에 401이다.
     @Test
     void 중지된_인증으로는_수정과_재탈퇴를_할_수_없다() throws Exception {
