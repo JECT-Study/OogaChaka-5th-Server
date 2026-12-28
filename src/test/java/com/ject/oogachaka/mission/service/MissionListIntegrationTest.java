@@ -33,6 +33,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /** 실제 MySQL·Flyway·서비스로 가족 범위, 기간 조건, 이력 중복과 조회 불변을 검증한다. HTTP는 포함하지 않는다. */
 @Import({MissionService.class, MissionListIntegrationTest.FixedTime.class})
@@ -116,6 +117,57 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
             .isEqualTo(new MissionSummaryResponse(4, 1, 3));
         assertThat(missions.findById(f.pending()).orElseThrow().getStatus()).isEqualTo(MissionStatus.REJECTED);
         assertThat(committedPoint(f.child())).isZero();
+    }
+
+    // 스키마가 허용하는 시작일·종료일 NULL 행은 날짜·상태·화면 분류와 관계없이 목록과 요약에서 함께 제외한다.
+    @Test
+    void 불완전한_기간은_정상_미션의_목록과_요약을_깨뜨리지_않는다() {
+        Fixture f = fixture();
+        List<Long> incomplete = newTransaction().execute(tx -> {
+            Mission noStart = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
+            ReflectionTestUtils.setField(noStart, "startAt", null);
+            Mission noEnd = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
+            ReflectionTestUtils.setField(noEnd, "endAt", null);
+            Mission neither = save(f.family(), f.parent(), f.child(), TODAY, TODAY);
+            ReflectionTestUtils.setField(neither, "startAt", null);
+            ReflectionTestUtils.setField(neither, "endAt", null);
+            Mission proposal = missions.save(Mission.propose(f.family(), f.child(), "합성 기간 누락 제안", null, TODAY, TODAY, 0));
+            ReflectionTestUtils.setField(proposal, "endAt", null);
+            Mission rejected = missions.save(Mission.propose(f.family(), f.child(), "합성 기간 누락 반려", null, TODAY, TODAY, 0));
+            rejected.rejectRegistration();
+            ReflectionTestUtils.setField(rejected, "endAt", null);
+            return List.of(noStart.getId(), noEnd.getId(), neither.getId(), proposal.getId(), rejected.getId());
+        });
+        List<MissionStatus> incompleteStatuses = missions.findAllById(incomplete).stream().map(Mission::getStatus).toList();
+        for (Long actor : List.of(f.parent(), f.child(), f.sibling())) {
+            for (MissionListView view : new MissionListView[]{null, MissionListView.ALL, MissionListView.IN_PROGRESS, MissionListView.ENDED}) {
+                List<Long> list = ids(actor, NO_DATE, view);
+                assertThat(list).doesNotContainAnyElementsOf(incomplete);
+                assertThat(list).hasSize(view == null ? 7 : view == MissionListView.ALL ? 6 : 3);
+                assertThat(service.getMissionSummary(actor, NO_DATE, view).total())
+                    .isEqualTo(view == null || view == MissionListView.ALL ? 6 : 3);
+            }
+        }
+        MissionSearchRequest datedTodos = new MissionSearchRequest(TODAY, List.of(MissionStatus.TODO));
+        assertThat(ids(f.parent(), datedTodos, null)).containsExactly(f.siblingTodo());
+        assertThat(service.getMissionSummary(f.parent(), datedTodos, null))
+            .isEqualTo(new MissionSummaryResponse(1, 0, 1));
+        assertThat(ids(f.parent(), new MissionSearchRequest(null, List.of(MissionStatus.TODO)), MissionListView.ALL))
+            .containsExactly(f.expiredTodo(), f.future(), f.siblingTodo());
+        for (MissionStatus status : List.of(MissionStatus.PROPOSED, MissionStatus.PROPOSAL_REJECTED)) {
+            MissionSearchRequest proposals = new MissionSearchRequest(null, List.of(status));
+            assertThat(ids(f.parent(), proposals, null))
+                .containsExactly(status == MissionStatus.PROPOSED ? f.proposal() : f.proposalRejected());
+            assertThat(service.getMissionSummary(f.parent(), proposals, null))
+                .isEqualTo(new MissionSummaryResponse(1, 0, 1));
+            assertThat(ids(f.parent(), proposals, MissionListView.ALL)).isEmpty();
+            assertThat(service.getMissionSummary(f.parent(), proposals, MissionListView.ALL).total()).isZero();
+        }
+        // 제외만 할 뿐 NULL 기간이나 저장 상태를 보정하지 않는다.
+        assertThat(missions.findAllById(incomplete)).allSatisfy(m -> {
+            assertThat(m.getStartAt() == null || m.getEndAt() == null).isTrue();
+        });
+        assertThat(missions.findAllById(incomplete)).extracting(Mission::getStatus).containsExactlyElementsOf(incompleteStatuses);
     }
 
     private List<Long> ids(Long userId, MissionSearchRequest request, MissionListView view) {

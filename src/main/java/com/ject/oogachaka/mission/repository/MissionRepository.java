@@ -22,6 +22,7 @@ public interface MissionRepository extends JpaRepository<Mission, Long> {
     @Query("""
         select m from Mission m
         where m.familyId = :familyId and m.status in :statuses
+          and m.startAt is not null and m.endAt is not null
           and (:date is null or (m.startAt <= :date and m.endAt >= :date))
         order by m.id""")
     List<Mission> findAllForList(@Param("familyId") Long familyId, @Param("statuses") Collection<MissionStatus> statuses,
