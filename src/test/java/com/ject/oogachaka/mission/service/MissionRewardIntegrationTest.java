@@ -140,21 +140,27 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
         assertThat(committedApprovals.count(missionId)).isEqualTo(1);
     }
 
-    // 현재 서버의 실제 가족 생성은 자녀 계정까지만 만든다. 별도 생성 API 계약으로 캐릭터를 준비한 뒤 승인한다.
+    // 가족 생성 때 캐릭터를 준비하며, 별도 화면 진입이나 앱 생성 요청 없이도 보상을 지급한다.
     @Test
-    void 실제_가족과_자녀_생성_후_캐릭터를_준비해_승인한다() {
+    void 실제_가족_생성_때_캐릭터를_준비해_화면_진입_없이_승인한다() {
         Long parent = newTransaction().execute(status -> userRepository.save(User.create("부모")).getId());
         var created = familyService.createFamily(parent, new FamilyCreateRequest("자녀", null));
         Long child = created.members().stream().filter(member -> member.familyRole() == FamilyRole.CHILD)
             .findFirst().orElseThrow().userId();
-        assertThat(characterRepository.findFirstByUserIdOrderByIdAsc(child)).isEmpty();
-        characterService.create(child, "차근이");
+        Character initial = characterRepository.findFirstByUserIdOrderByIdAsc(child).orElseThrow();
+        assertThat(initial.getName()).isEqualTo("자녀");
+        assertThat(initial.getExp()).isZero();
+        assertThat(familyMemberRepository.findByUserId(child).orElseThrow().getConnectedAt()).isNull();
         FamilyIds family = new FamilyIds(parent, parent, child);
         Long missionId = verification(family, 30);
 
         missionService.decideCompletion(parent, missionId, APPROVAL);
 
         assertRewarded(family, missionId, 30, 30, expProperties.getExpPerMissionMin());
+        assertError(() -> characterService.create(child, "늦은 앱 요청"), ErrorCode.CHARACTER_ALREADY_EXISTS);
+        assertThat(character(family).getId()).isEqualTo(initial.getId());
+        assertThat(character(family).getName()).isEqualTo("자녀");
+        assertThat(character(family).getExp()).isEqualTo(expProperties.getExpPerMissionMin());
     }
 
     // 반려와 재도전까지는 미지급이며, 업로드 인증샷은 승인 뒤에도 같은 이력에서 읽을 수 있다.
@@ -236,10 +242,11 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
     }
 
     // 같은 미션을 부모 둘이 실제 별도 트랜잭션에서 동시에 승인해도 한 번만 지급한다.
-    @Test
-    void 두_부모의_동시_승인은_한_번만_지급한다() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 두_부모의_동시_승인은_한_번만_지급한다(boolean createCharacter) throws Exception {
         for (int round = 0; round < ROUNDS; round++) {
-            FamilyIds family = family(100, true);
+            FamilyIds family = family(100, createCharacter);
             Long missionId = verification(family, 30);
 
             List<Throwable> errors = concurrently(
@@ -251,14 +258,16 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
                 .satisfies(error -> assertThat(((BusinessException) error).getErrorCode()).isEqualTo(ErrorCode.MISSION_INVALID_STATUS));
             assertRewarded(family, missionId, 130, 30, expProperties.getExpPerMissionMin());
             assertThat(committedApprovals.count(missionId)).isEqualTo(1);
+            assertCharacterCount(family, 1);
         }
     }
 
     // 서로 다른 미션은 각각 완료되고, 같은 자녀의 잔액·경험치가 합산되며 원장의 afterPoint도 연결된다.
-    @Test
-    void 같은_자녀의_서로_다른_미션을_동시에_승인하면_모두_적립된다() throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 같은_자녀의_서로_다른_미션을_동시에_승인하면_모두_적립된다(boolean createCharacter) throws Exception {
         for (int round = 0; round < ROUNDS; round++) {
-            FamilyIds family = family(100, true);
+            FamilyIds family = family(100, createCharacter);
             Long first = verification(family, 30);
             Long second = verification(family, 40);
 
@@ -279,6 +288,9 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
             assertThat(ledger.get(1).getAfterPoint()).isEqualTo(170);
             assertThat(approvalCount(first)).isEqualTo(1);
             assertThat(approvalCount(second)).isEqualTo(1);
+            assertCharacterCount(family, 1);
+            assertThat(committedApprovals.count(first)).isEqualTo(1);
+            assertThat(committedApprovals.count(second)).isEqualTo(1);
         }
     }
 
@@ -325,22 +337,102 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
             .containsExactlyInAnyOrder(tuple(50L, 150L), tuple(30L, 180L));
     }
 
-    // 예외적 캐릭터 누락은 기존 오류를 전파하고 이미 실행한 포인트 지급까지 롤백한다.
+    // 기존에 누락된 자녀도 재가입·화면 진입 없이 이번 승인 보상과 함께 캐릭터를 준비한다.
     @ParameterizedTest
     @ValueSource(longs = {0, 30})
-    void 캐릭터가_누락되면_부분_지급_없이_승인을_롤백한다(long reward) {
+    void 캐릭터가_누락되면_이번_승인에서_준비하고_보상을_한_번_지급한다(long reward) {
         FamilyIds family = family(100, false);
         Long missionId = verification(family, reward);
 
-        assertError(() -> missionService.decideCompletion(family.parent(), missionId, APPROVAL), ErrorCode.CHARACTER_NOT_FOUND);
+        missionService.decideCompletion(family.parent(), missionId, APPROVAL);
+        assertError(() -> missionService.decideCompletion(family.parent(), missionId, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
 
+        assertThat(committedMission(missionId).getStatus()).isEqualTo(MissionStatus.COMPLETED);
+        assertThat(committedMission(missionId).getCompletedAt()).isNotNull();
+        assertThat(committedPoint(family.child())).isEqualTo(100 + reward);
+        assertThat(pointHistories(family.child())).hasSize(reward == 0 ? 0 : 1);
+        if (reward > 0) {
+            assertThat(pointHistories(family.child()).get(0).getAmount()).isEqualTo(reward);
+            assertThat(pointHistories(family.child()).get(0).getAfterPoint()).isEqualTo(100 + reward);
+        }
+        assertThat(character(family).getName()).isEqualTo("자녀");
+        assertThat(character(family).getExp()).isEqualTo(expProperties.getExpPerMissionMin());
+        assertCharacterCount(family, 1);
+        assertThat(approvalCount(missionId)).isEqualTo(1);
+        assertThat(committedApprovals.count(missionId)).isEqualTo(1);
+    }
+
+    @Test
+    void 누락_캐릭터의_승인과_앱_생성이_동시여도_하나만_남고_보상을_보존한다() throws Exception {
+        for (int round = 0; round < ROUNDS; round++) {
+            FamilyIds family = family(100, false);
+            Long missionId = verification(family, 30);
+
+            List<Throwable> errors = concurrently(
+                () -> missionService.decideCompletion(family.parent(), missionId, APPROVAL),
+                () -> characterService.create(family.child(), "앱 이름"));
+
+            assertThat(errors.get(0)).isNull();
+            if (errors.get(1) != null) {
+                assertThat(errors.get(1)).isInstanceOfSatisfying(BusinessException.class,
+                    error -> assertThat(error.getErrorCode()).isEqualTo(ErrorCode.CHARACTER_ALREADY_EXISTS));
+            }
+            assertRewarded(family, missionId, 130, 30, expProperties.getExpPerMissionMin());
+            assertCharacterCount(family, 1);
+            Character beforeRetry = character(family);
+            assertThat(beforeRetry.getName()).isIn("앱 이름", "자녀");
+            assertError(() -> characterService.create(family.child(), "뒤늦은 요청"), ErrorCode.CHARACTER_ALREADY_EXISTS);
+            assertThat(character(family).getName()).isEqualTo(beforeRetry.getName());
+            assertThat(character(family).getExp()).isEqualTo(beforeRetry.getExp());
+            assertThat(character(family).getGrowthStage()).isEqualTo(beforeRetry.getGrowthStage());
+            assertThat(character(family).getHatchedAt()).isEqualTo(beforeRetry.getHatchedAt());
+        }
+    }
+
+    @Test
+    void 누락_캐릭터_생성_뒤_실패하면_생성과_모든_지급을_롤백하고_재시도한다() {
+        FamilyIds family = family(100, false);
+        Long missionId = verification(family, 30);
+
+        assertThatThrownBy(() -> newTransaction().executeWithoutResult(status -> {
+            missionService.decideCompletion(family.parent(), missionId, APPROVAL);
+            missionRepository.flush();
+            assertThat(committedApprovals.count(missionId)).isZero();
+            throw new IllegalStateException("보상 커밋 전 실패");
+        })).isInstanceOf(IllegalStateException.class).hasMessage("보상 커밋 전 실패");
+
+        assertThat(characterRepository.findFirstByUserIdOrderByIdAsc(family.child())).isEmpty();
         assertThat(committedMission(missionId).getStatus()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
         assertThat(committedMission(missionId).getCompletedAt()).isNull();
         assertThat(committedPoint(family.child())).isEqualTo(100);
         assertThat(pointHistories(family.child())).isEmpty();
-        assertThat(characterRepository.findFirstByUserIdOrderByIdAsc(family.child())).isEmpty();
         assertThat(approvalCount(missionId)).isZero();
         assertThat(committedApprovals.count(missionId)).isZero();
+        assertThat(histories(missionId)).extracting(MissionHistory::getActionType)
+            .containsExactly(MissionActionType.CREATED, MissionActionType.COMPLETION_REQUESTED);
+        assertThat(histories(missionId).get(1).getImageUrl()).isEqualTo(PROOF.imageUrl());
+
+        missionService.decideCompletion(family.parent(), missionId, APPROVAL);
+
+        assertRewarded(family, missionId, 130, 30, expProperties.getExpPerMissionMin());
+        assertCharacterCount(family, 1);
+        assertThat(committedApprovals.count(missionId)).isEqualTo(1);
+    }
+
+    @Test
+    void 누락_캐릭터는_반려만으로_만들거나_보상하지_않는다() {
+        FamilyIds family = family(100, false);
+        Long missionId = verification(family, 30);
+
+        missionService.decideCompletion(family.parent(), missionId, REJECTION);
+
+        assertThat(characterRepository.findFirstByUserIdOrderByIdAsc(family.child())).isEmpty();
+        assertThat(committedMission(missionId).getStatus()).isEqualTo(MissionStatus.REJECTED);
+        assertThat(committedPoint(family.child())).isEqualTo(100);
+        assertThat(pointHistories(family.child())).isEmpty();
+        assertThat(approvalCount(missionId)).isZero();
+        assertThat(committedApprovals.count(missionId)).isZero();
+        assertThat(histories(missionId).get(1).getImageUrl()).isEqualTo(PROOF.imageUrl());
     }
 
     // 포인트 오버플로는 지급과 완료 상태를 남기지 않는다.
@@ -480,6 +572,11 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
 
     private Character character(FamilyIds family) {
         return characterRepository.findFirstByUserIdOrderByIdAsc(family.child()).orElseThrow();
+    }
+
+    private void assertCharacterCount(FamilyIds family, int expected) {
+        Integer actual = newTransaction().execute(status -> characterRepository.findByUserIdForUpdate(family.child()).size());
+        assertThat(actual).isEqualTo(expected);
     }
 
     private List<MissionHistory> histories(Long missionId) {

@@ -1,5 +1,6 @@
 package com.ject.oogachaka.support;
 
+import com.ject.oogachaka.character.service.ChildCharacterInitializer;
 import com.ject.oogachaka.family.entity.Family;
 import com.ject.oogachaka.family.entity.FamilyMember;
 import com.ject.oogachaka.family.enums.FamilyRole;
@@ -57,7 +58,7 @@ import org.testcontainers.utility.MountableFile;
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 @Import({
     JpaConfig.class, MySqlIntegrationTest.CryptoTestConfig.class,
-    UserService.class, FamilyService.class, PointService.class, ImageService.class
+    UserService.class, FamilyService.class, PointService.class, ImageService.class, ChildCharacterInitializer.class
 })
 public abstract class MySqlIntegrationTest {
 
