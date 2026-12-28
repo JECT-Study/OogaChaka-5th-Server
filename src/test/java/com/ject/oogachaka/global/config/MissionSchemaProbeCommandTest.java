@@ -44,10 +44,20 @@ class MissionSchemaProbeCommandTest {
         assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of())).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of("JAVA_TOOL_OPTIONS", "-Dexample=true")))
             .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of("SPRING_FLYWAY_LOCATIONS", "classpath:other")))
-            .isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(Map.of("SPRING_FLYWAY_TABLE", "other_history")))
-            .isInstanceOf(IllegalStateException.class);
+    }
+
+    // 필수 연결 설정을 모두 갖춰도 지원하지 않는 해당 옵션 하나만으로 접속 전에 거절한다.
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"SPRING_FLYWAY_LOCATIONS", "SPRING_FLYWAY_TABLE"})
+    void 미지원_옵션이_독립적인_거절_원인이다(String option) {
+        var env = new java.util.HashMap<>(Map.of(
+            "SPRING_DATASOURCE_URL", "jdbc:mysql://127.0.0.1:1/fixture",
+            "SPRING_DATASOURCE_USERNAME", "fixture", "SPRING_DATASOURCE_PASSWORD", "fixture-only",
+            "SPRING_FLYWAY_URL", "jdbc:mysql://127.0.0.1:1/fixture",
+            "SPRING_FLYWAY_USER", "fixture", "SPRING_FLYWAY_PASSWORD", "fixture-only"));
+        env.put(option, "unsupported-fixture");
+        assertThatThrownBy(() -> MissionSchemaProbeCommand.probe(env)).isInstanceOf(IllegalStateException.class)
+            .hasMessage("별도 프로브에서 지원하지 않는 연결·이관 설정");
     }
 
     private MissionSchemaProbeCommand.Snapshot snapshot(boolean mission, Set<String> columns, boolean index,

@@ -21,15 +21,24 @@ root=pathlib.Path(os.environ['FIXTURE_ROOT']);command=pathlib.Path(sys.argv[0]).
 with (root/'calls.jsonl').open('a') as stream:stream.write(json.dumps([command,args])+'\n')
 mode=os.environ['FAILURE_MODE'];policy=root/'policy';running=root/'running';retries=root/'retries'
 if command=='aws':print(os.environ['RUNTIME'] if 'get-parameter' in args else 'fixture-only')
-elif command=='curl':print('200',end='')
+elif command=='curl':
+    if any('/containers/create?' in a for a in args) and os.environ.get('LEGACY_COPY_FAILURE')=='1':sys.exit(1)
+    print('200',end='')
 elif command=='python3':
     result=subprocess.run([os.environ['REAL_PYTHON'],*args]).returncode
+    if result==0 and 'audit' in args:
+        path=pathlib.Path(args[args.index('--audit')+1]);record=json.loads(path.read_text())
+        if '--preflight' in args:
+            record['issuedAt']-=int(os.environ.get('PREFLIGHT_AGE','0'))
+            if os.environ.get('OTHER_PREFLIGHT_RUN')=='1':record['deploymentId']='another-run'
+        elif os.environ.get('FRESH_AUDIT_EXPIRED')=='1':record['issuedAt']-=31
+        path.write_text(json.dumps(record))
     if result==0 and 'mark' in args and mode=='before-start-signal':os.kill(os.getppid(),signal.SIGTERM)
     sys.exit(result)
 elif command=='docker':
     if args and args[0]=='login':sys.stdin.read()
     elif args[:2]==['container','ls']:
-        if os.environ.get('HAS_APP','1')=='1':print('app-container')
+        if (root/'current-id').exists():print((root/'current-id').read_text())
     elif args[:2]==['image','inspect']:
         if '--format' in args:
             fmt=args[args.index('--format')+1];target=args[-1]==os.environ['TARGET_IMAGE']
@@ -43,9 +52,11 @@ elif command=='docker':
                 print(labels.get(match.group(1),''))
     elif args and args[0]=='inspect':
         fmt=args[args.index('--format')+1]
-        if 'com.docker.compose.project' in fmt:print(os.environ.get('CONTAINER_OWNER','app/app'))
+        if 'com.docker.compose.project' in fmt:print('app/app' if args[-1]=='new-container' else os.environ.get('CONTAINER_OWNER','app/app'))
         elif '.Image' in fmt:print(os.environ['PREVIOUS_IMAGE'])
-        elif '.Mounts' in fmt:print('mounted')
+        elif '.Mounts' in fmt:print('' if mode=='before-migration' else 'mounted')
+        elif '.Config.Env' in fmt:print('MARKET_IMAGE_DIR=/app/images')
+        elif '.Config.WorkingDir' in fmt:print('/app')
         elif 'MaximumRetryCount' in fmt:print(policy.read_text()+' '+retries.read_text())
         elif '.State.Running' in fmt and 'RestartPolicy' in fmt:print(running.read_text()+' '+policy.read_text())
         elif 'RestartPolicy' in fmt:print(policy.read_text())
@@ -55,11 +66,26 @@ elif command=='docker':
             value=next(a.split('=',1)[1] for a in args if a.startswith('--restart='))
             name,_,count=value.partition(':');policy.write_text(name);retries.write_text(count or '0')
     elif args and args[0]=='stop':running.write_text('false')
+    elif args and args[0]=='start':
+        if os.environ.get('LEGACY_START_FAIL')=='1':sys.exit(1)
+        running.write_text('true')
+    elif args and args[0]=='rename':
+        current=root/'current-id'
+        if args[-1]=='oogachaka-app':current.write_text(args[1])
+        elif current.exists() and current.read_text()==args[1]:current.unlink()
+    elif args and args[0]=='rm':
+        current=root/'current-id'
+        if current.exists() and current.read_text()==args[-1]:current.unlink()
+    elif args and args[0]=='cp' and mode=='before-migration':
+        print('fixture copy failure',file=sys.stderr);sys.exit(1)
     elif args and args[0]=='compose':
+        if '--format' in args and args[args.index('--format')+1]=='json':
+            print(json.dumps({'services':{'app':{'restart':'unless-stopped'}}}))
         if '--images' in args:
             directory=args[args.index('--project-directory')+1]
             print(os.environ['PREVIOUS_IMAGE'] if pathlib.Path(directory)==root/'app' else os.environ['TARGET_IMAGE'])
         if 'run' in args:
+            if not (root/'volume-data').exists():sys.exit(1)
             if os.environ.get('PROBE_FAILURE')=='1':sys.exit(1)
             state=os.environ['DB_STATE']
             if running.read_text()=='false':state=os.environ.get('AFTER_STOP_DB_STATE',state)
@@ -67,15 +93,21 @@ elif command=='docker':
             if state not in ('fresh','pre-v13','complete'):sys.exit(1)
             url='jdbc:mysql://db.invalid/example';configuration=hashlib.sha256('\0'.join([url,'fixture',url,'fixture']).encode()).hexdigest()
             if os.environ.get('TARGET_MISMATCH')=='1':configuration='b'*64
-            print('MISSION_SCHEMA_PROBE='+json.dumps({'state':state,'databaseFingerprint':'c'*64,
+            identity=('d' if running.read_text()=='false' and os.environ.get('AFTER_STOP_TARGET_CHANGED')=='1' else 'c')*64
+            print('MISSION_SCHEMA_PROBE='+json.dumps({'state':state,'databaseFingerprint':identity,
                 'configurationFingerprint':configuration,'accountV14':os.environ.get('ACCOUNT_V14')=='1','accountV14Possible':os.environ.get('ACCOUNT_POSSIBLE')=='1' or os.environ.get('ACCOUNT_V14')=='1'}))
         if 'up' in args:
             path=root/'starts';count=int(path.read_text())+1 if path.exists() else 1;path.write_text(str(count))
-            running.write_text('true');policy.write_text('unless-stopped');retries.write_text('0')
+            running.write_text('true')
+            if os.environ.get('REUSE_CONTAINER')!='1':
+                policy.write_text('unless-stopped');retries.write_text('0');(root/'current-id').write_text('new-container')
             if count==1 and mode not in ('before-migration','success'):
                 if mode in ('INT','TERM'):os.kill(os.getppid(),getattr(signal,'SIG'+mode))
                 sys.exit(1)
-    elif args[:2]==['volume','create'] and mode=='before-migration':sys.exit(1)
+    elif args[:2]==['volume','create']:
+        if os.environ.get('VOLUME_PREPARE_FAIL')=='1':sys.exit(1)
+        path=root/'volume-data'
+        if not path.exists():path.write_text('prepared-empty')
 '''
 
 
@@ -101,6 +133,8 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
              'REAL_PYTHON':sys.executable,'APP_PROFILE':'dev','TARGET_IMAGE':IMAGE,'TARGET_CAPABILITY':CAPABILITY,
              'DB_STATE':'pre-v13','RUNTIME':RUNTIME}
         env.update(options)
+        if env.get('HAS_APP','1')=='1':(root/'current-id').write_text('app-container')
+        if env.get('VOLUME_EXISTS','1')=='1':(root/'volume-data').write_text('existing-image-bytes')
         (root/'policy').write_text(env.get('ORIGINAL_POLICY','unless-stopped'))
         (root/'retries').write_text(env.get('ORIGINAL_RETRIES','0'))
         # 실제 이미지 계약을 독립 상수로 명시한다. 제품 가드의 조회 키나 부분 문자열에서 유도하지 않는다.
@@ -181,6 +215,57 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         result,_,starts=self.deploy(root,env)
         self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
         self.assertEqual((root/'policy').read_text(),'no');self.assertEqual((root/'running').read_text(),'false')
+
+    # 정지 전 자료는 같은 실행의 비교에만 쓰므로 경과 시간이 길어도 새 감사가 유효하면 진행한다.
+    def test_preflight_age_does_not_expire_same_run_comparison(self):
+        root,env=self.fixture(PREFLIGHT_AGE='31',FAILURE_MODE='success')
+        result,_,starts=self.deploy(root,env)
+        self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
+
+    # 다른 실행 자료·대상 변경은 비교에서 차단하고 기동 승인용 새 감사의 만료도 계속 거절한다.
+    def test_comparison_identity_and_fresh_audit_expiration(self):
+        for options in [{'OTHER_PREFLIGHT_RUN':'1'},{'AFTER_STOP_TARGET_CHANGED':'1'},{'FRESH_AUDIT_EXPIRED':'1'}]:
+            with self.subTest(options=options):
+                root,env=self.fixture(FAILURE_MODE='success',**options)
+                result,_,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+
+    # 외부 볼륨의 첫 준비가 프로브보다 앞서며 기존 파일은 보존하고 준비 실패는 기존 앱을 건드리지 않는다.
+    def test_photo_volume_prepared_before_first_use_without_data_loss(self):
+        for existing in [False,True]:
+            root,env=self.fixture(VOLUME_EXISTS='1' if existing else '0',FAILURE_MODE='success')
+            result,calls,starts=self.deploy(root,env)
+            self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
+            self.assertEqual((root/'volume-data').read_text(),'existing-image-bytes' if existing else 'prepared-empty')
+            prepared=next(i for i,(c,a) in enumerate(calls) if c=='docker' and a[:2]==['volume','create'])
+            first_use=next(i for i,(c,a) in enumerate(calls) if c=='docker' and a and a[0]=='compose' and 'run' in a)
+            self.assertLess(prepared,first_use)
+        root,env=self.fixture(VOLUME_PREPARE_FAIL='1')
+        result,calls,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+        self.assertFalse(any(c=='docker' and a and a[0] in ('update','stop') for c,a in calls))
+
+    # 사진 복제 복구 실패 보고는 유지하되 허용된 보관 원본이 정상 기동하면 원래 정책을 되돌린다.
+    def test_healthy_legacy_fallback_restores_policy_despite_copy_failure(self):
+        for healthy in [True,False]:
+            with self.subTest(healthy=healthy):
+                root,env=self.fixture(CONTAINER_OWNER='legacy/manual',LEGACY_COPY_FAILURE='1',
+                    LEGACY_START_FAIL='0' if healthy else '1',DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',
+                    PREVIOUS_CAPABILITY=CAPABILITY,ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7')
+                result,calls,_=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0)
+                self.assertTrue(any(c=='docker' and a and a[0]=='start' for c,a in calls))
+                self.assertEqual((root/'running').read_text(),'true' if healthy else 'false')
+                self.assertEqual((root/'policy').read_text(),'on-failure' if healthy else 'no')
+                self.assertEqual((root/'retries').read_text(),'7' if healthy else '0')
+
+    # 같은 이미지·설정의 정상 재배포에서 기존 컨테이너를 재사용해도 새 설정의 재시작 정책을 복원한다.
+    def test_successful_redeployment_reusing_container_enables_declared_policy(self):
+        root,env=self.fixture(FAILURE_MODE='success',REUSE_CONTAINER='1',PREVIOUS_IMAGE=IMAGE)
+        result,_,starts=self.deploy(root,env)
+        self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
+        self.assertEqual((root/'policy').read_text(),'unless-stopped')
+        self.assertEqual((root/'retries').read_text(),'0')
 
     # 허용 복귀에만 기존 정책과 최대 재시도 횟수를 정확히 되돌린다.
     def test_restart_policy_restored_only_for_allowed_rollback(self):

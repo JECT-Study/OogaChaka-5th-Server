@@ -49,6 +49,7 @@ if ! flock -n 9; then
 fi
 
 STAGE="$(mktemp -d "$DEST/.deploy.XXXXXX")"
+DEPLOYMENT_ID="${STAGE##*/}"
 BACKUP="$STAGE/previous"
 mkdir "$BACKUP"
 
@@ -58,6 +59,7 @@ LEGACY_CONTAINER=""
 LEGACY_RUNNING=false
 PREVIOUS_RESTART_NAME=""
 PREVIOUS_RESTART_RETRIES=""
+ROLLBACK_APP_RUNNING_CONFIRMED=0
 # 기존 사진이 볼륨에 모두 있을 때만 롤백 컨테이너에 볼륨을 연결한다.
 # 복사 전에 실패하면 사진이 기존 컨테이너 안에만 있으므로 그 컨테이너를 그대로 되살린다.
 MARKET_IMAGES_IN_VOLUME=0
@@ -271,6 +273,9 @@ restore_legacy_container() {
             if create_legacy_copy_with_volume; then
                 if [ "$LEGACY_RUNNING" != true ] ||
                    { docker start "$APP_CONTAINER" && wait_for_app rollback; }; then
+                    if [ "$LEGACY_RUNNING" = true ]; then
+                        ROLLBACK_APP_RUNNING_CONFIRMED=1
+                    fi
                     docker rm "$LEGACY_CONTAINER" ||
                         echo "[deploy] 보관한 기존 컨테이너를 정리하지 못했습니다: $LEGACY_CONTAINER" >&2
                     return 0
@@ -290,6 +295,7 @@ restore_legacy_container() {
     # 이름을 바꾼 뒤이므로 앱 이름으로 시작한다.
     if [ "$LEGACY_RUNNING" = true ]; then
         docker start "$APP_CONTAINER" && wait_for_app rollback || return 1
+        ROLLBACK_APP_RUNNING_CONFIRMED=1
     fi
     return "$result"
 }
@@ -336,14 +342,37 @@ remember_restart_policy() {
 }
 
 restore_restart_policy() {
-    local policy="$PREVIOUS_RESTART_NAME" record
+    local name="${1:-$PREVIOUS_RESTART_NAME}" retries="${2:-$PREVIOUS_RESTART_RETRIES}" policy record
+    policy="$name"
     [ -n "$policy" ] || return 0
     if [ "$policy" = on-failure ]; then
-        policy="$policy:$PREVIOUS_RESTART_RETRIES"
+        policy="$policy:$retries"
     fi
     docker update --restart="$policy" "$APP_CONTAINER" >/dev/null || return 1
     record="$(docker inspect --format '{{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$APP_CONTAINER")" || return 1
-    [ "$record" = "$PREVIOUS_RESTART_NAME $PREVIOUS_RESTART_RETRIES" ]
+    if [ "$record" = "$name $retries" ]; then
+        return 0
+    fi
+    docker update --restart=no "$APP_CONTAINER" >/dev/null || true
+    return 1
+}
+
+# 같은 컨테이너를 재사용한 정상 재배포도 Compose가 선언한 정책으로 되돌려 검증한다.
+restore_deployment_restart_policy() {
+    local record
+    record="$(docker compose -p "$APP_PROJECT" --project-directory "$DEST" config --format json |
+        python3 -c '
+import json, re, sys
+value = json.load(sys.stdin)["services"]["app"].get("restart", "no")
+if not isinstance(value, str) or not re.fullmatch(r"no|always|unless-stopped|on-failure(?::[0-9]+)?", value):
+    sys.exit(1)
+name, separator, retries = value.partition(":")
+print(name, retries or "0")
+')" || return 1
+    if [[ ! "$record" =~ ^(no|always|unless-stopped|on-failure)[[:space:]]([0-9]+)$ ]]; then
+        return 1
+    fi
+    restore_restart_policy "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 }
 
 audit_schema_database() {
@@ -352,8 +381,9 @@ audit_schema_database() {
     current="$(find_app_container)" || return 1
     [ -z "$current" ] || containers+=(--stopped-container "$current")
     [ -z "$LEGACY_CONTAINER" ] || containers+=(--stopped-container "$LEGACY_CONTAINER")
-    if [ "$mode" = transition ]; then
-        containers+=(--preflight-audit "$STAGE/schema-preflight.json")
+    containers+=(--preflight-audit "$STAGE/schema-preflight.json" --deployment-id "$DEPLOYMENT_ID")
+    if [ "$mode" = rollback ]; then
+        containers+=(--recovery)
     fi
     python3 "$SCHEMA_GUARD" audit --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
         --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE" "${containers[@]}"
@@ -417,7 +447,7 @@ rollback() {
             restore_failed=1
         fi
 
-        if [ "$restore_failed" = 0 ]; then
+        if [ "$restore_failed" = 0 ] || [ "$ROLLBACK_APP_RUNNING_CONFIRMED" = 1 ]; then
             restore_restart_policy || restore_failed=1
         fi
         if [ "$restore_failed" = 0 ]; then
@@ -481,8 +511,11 @@ fi
 # 후보 이미지와 실제 주입 설정으로 읽기 전용 접속·대상·이관 상태까지 기존 앱 변경 전에 확인한다.
 python3 "$SCHEMA_GUARD" precheck --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
     --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE"
+# 외부 볼륨은 첫 읽기 전용 compose run도 사용한다. 기존 볼륨은 재생성·삭제하지 않는다.
+echo "[deploy] 상품 사진 볼륨 준비"
+docker volume create "$MARKET_IMAGE_VOLUME" >/dev/null
 python3 "$SCHEMA_GUARD" audit --preflight --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-preflight.json" \
-    --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE"
+    --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE" --deployment-id "$DEPLOYMENT_ID"
 if [ -n "$current_container" ]; then
     remember_restart_policy "$current_container"
 fi
@@ -509,8 +542,7 @@ if [ -n "$LEGACY_CONTAINER" ]; then
     echo "[deploy] 기존 컨테이너 보관: $legacy_name"
 fi
 
-echo "[deploy] 상품 사진 볼륨 준비"
-docker volume create "$MARKET_IMAGE_VOLUME" >/dev/null
+echo "[deploy] 준비한 상품 사진 볼륨에 기존 사진 보존"
 if [ -n "$current_container" ]; then
     copy_market_images "$current_container"
 fi
@@ -525,6 +557,7 @@ docker compose -p "$APP_PROJECT" --project-directory "$DEST" up -d --no-deps app
 
 echo "[deploy] 기동 확인"
 wait_for_app
+restore_deployment_restart_policy
 
 ACTIVATED=0
 PRESERVE_BACKUP=0

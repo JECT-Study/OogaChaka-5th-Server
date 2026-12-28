@@ -112,8 +112,10 @@ def precheck_image(state_path, project_dir, project, image):
 
 
 def audit_database(state_path, audit_path, runtime, project_dir, project, image, stopped_containers,
-                   preflight=False, preflight_audit=None):
+                   preflight=False, preflight_audit=None, deployment_id=None, recovery=False):
     precheck_image(state_path, project_dir, project, image)
+    if (preflight or preflight_audit) and not deployment_id:
+        raise ValueError("동일 배포 실행 식별 필요")
     if database_fingerprint(runtime) is None:
         raise ValueError("실제 대상 확인이 가능한 명시적 설정 필요")
     compose = ("compose", "-p", project, "--project-directory", project_dir)
@@ -155,21 +157,28 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
         if prior.get("databaseFingerprint") != proof["databaseFingerprint"]:
             raise ValueError("기존 경계와 실제 대상 DB 불일치")
     if preflight_audit:
-        first = checked_audit(preflight_audit, runtime, image, quiesced=False)
-        fields = ("state", "databaseFingerprint", "configurationFingerprint", "accountV14", "accountV14Possible")
+        # 정지 전 자료는 같은 실행의 비교 전용이다. 기동·복귀 승인을 대신하거나 시간 제한을 공유하지 않는다.
+        first = read_state(preflight_audit)
+        if (not first or first.get("quiesced") is not False or first.get("image") != image
+                or first.get("deploymentId") != deployment_id
+                or first.get("configurationFingerprint") != database_fingerprint(runtime)):
+            raise ValueError("정지 전 비교 자료의 실행·설정 미확인")
+        fields = ("databaseFingerprint", "configurationFingerprint")
+        if not (recovery and prior is not None):
+            fields += ("state", "accountV14", "accountV14Possible")
         if any(first.get(field) != proof.get(field) for field in fields):
             raise ValueError("정지 전후 대상 또는 이관 상태 변경")
-    record = dict(proof, format=2, issuedAt=time.time(), image=image, quiesced=not preflight)
+    record = dict(proof, format=2, issuedAt=time.time(), image=image, quiesced=not preflight, deploymentId=deployment_id)
     write_state(audit_path, record)
     return record
 
 
-def checked_audit(audit_path, runtime, image, quiesced=True):
+def checked_audit(audit_path, runtime, image):
     audit = read_state(audit_path)
     now = time.time()
     if (not audit or audit.get("format") != 2 or audit.get("image") != image
             or audit.get("configurationFingerprint") != database_fingerprint(runtime)
-            or audit.get("quiesced") is not quiesced
+            or audit.get("quiesced") is not True
             or audit.get("state") not in ("fresh", "pre-v13", "complete")
             or not 0 <= now - audit.get("issuedAt", 0) <= 30):
         raise ValueError("직전 실제 DB 감사 필요")
@@ -216,6 +225,8 @@ def main():
     parser.add_argument("--stopped-container", action="append", default=[])
     parser.add_argument("--preflight", action="store_true")
     parser.add_argument("--preflight-audit")
+    parser.add_argument("--deployment-id")
+    parser.add_argument("--recovery", action="store_true")
     args = parser.parse_args()
     try:
         if args.mode == "precheck" and args.project_dir and args.project:
@@ -223,7 +234,7 @@ def main():
             return 0
         if args.mode == "audit" and args.project_dir and args.project:
             audit_database(args.state, args.audit, args.runtime, args.project_dir, args.project, args.image,
-                           args.stopped_container, args.preflight, args.preflight_audit)
+                           args.stopped_container, args.preflight, args.preflight_audit, args.deployment_id, args.recovery)
             return 0
         if args.mode == "mark":
             mark_start(args.state, args.runtime, args.audit, args.image)
