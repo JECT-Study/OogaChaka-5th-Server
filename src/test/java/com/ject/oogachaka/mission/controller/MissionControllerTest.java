@@ -1,8 +1,14 @@
 package com.ject.oogachaka.mission.controller;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.nullValue;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -29,6 +35,7 @@ import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springdoc.core.configuration.SpringDocConfiguration;
 import org.springdoc.core.configuration.SpringDocSecurityConfiguration;
 import org.springdoc.core.configuration.SpringDocSpecPropertiesConfiguration;
@@ -150,12 +157,23 @@ class MissionControllerTest {
             .andExpect(jsonPath("$.data[0].message").value(nullValue()));
     }
 
-    // 목록과 요약 모두 날짜를 생략하거나 비우면 기간 제한 없는 요청으로 바인딩한다.
+    // 목록·요약의 날짜 생략·빈 값 요청마다 서비스를 한 번 호출하고, 오늘로 대체하지 않은 date=null을 전달한다.
     @Test
     void 목록과_요약의_날짜는_선택값이다() throws Exception {
         for (String path : List.of("", "/summary")) {
             for (var request : List.of(get(MISSIONS + path), get(MISSIONS + path).param("date", ""))) {
+                clearInvocations(service);
+                ArgumentCaptor<MissionSearchRequest> search = ArgumentCaptor.forClass(MissionSearchRequest.class);
+
                 mvc.perform(request).andExpect(status().isOk());
+
+                if (path.isEmpty()) {
+                    verify(service, times(1)).listMissions(eq(7L), search.capture(), isNull());
+                } else {
+                    verify(service, times(1)).getMissionSummary(eq(7L), search.capture(), isNull());
+                }
+                assertThat(search.getValue().date()).isNull();
+                verifyNoMoreInteractions(service);
             }
         }
     }

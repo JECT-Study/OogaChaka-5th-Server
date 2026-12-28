@@ -22,11 +22,15 @@ import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
 import com.ject.oogachaka.mission.repository.MissionRepository;
 import com.ject.oogachaka.support.MySqlIntegrationTest;
 import com.ject.oogachaka.user.entity.User;
+import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -34,6 +38,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.Transactional;
 
 /** 실제 MySQL·Flyway·서비스로 가족 범위, 기간 조건, 이력 중복과 조회 불변을 검증한다. HTTP는 포함하지 않는다. */
 @Import({MissionService.class, MissionListIntegrationTest.FixedTime.class})
@@ -45,6 +50,7 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
     @Autowired private MissionService service;
     @Autowired private MissionRepository missions;
     @Autowired private MissionHistoryRepository histories;
+    @Autowired private EntityManager entityManager;
     @MockitoBean private CharacterService characterService;
 
     @TestConfiguration(proxyBeanMethods = false)
@@ -119,8 +125,9 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
         assertThat(committedPoint(f.child())).isZero();
     }
 
-    // 스키마가 허용하는 시작일·종료일 NULL 행은 날짜·상태·화면 분류와 관계없이 목록과 요약에서 함께 제외한다.
+    // NULL 기간을 모든 조회에서 제외하고 ID·양 경계·상태를 보존한다. 조회 중 변경도 DB에 반영해 검출하도록 쓰기 트랜잭션에서 비교한다.
     @Test
+    @Transactional
     void 불완전한_기간은_정상_미션의_목록과_요약을_깨뜨리지_않는다() {
         Fixture f = fixture();
         List<Long> incomplete = newTransaction().execute(tx -> {
@@ -138,7 +145,10 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
             ReflectionTestUtils.setField(rejected, "endAt", null);
             return List.of(noStart.getId(), noEnd.getId(), neither.getId(), proposal.getId(), rejected.getId());
         });
-        List<MissionStatus> incompleteStatuses = missions.findAllById(incomplete).stream().map(Mission::getStatus).toList();
+        entityManager.flush();
+        entityManager.clear();
+        Map<Long, MissionPeriodSnapshot> before = snapshotPeriods(incomplete);
+        assertThat(before.keySet()).containsExactlyInAnyOrderElementsOf(incomplete);
         for (Long actor : List.of(f.parent(), f.child(), f.sibling())) {
             for (MissionListView view : new MissionListView[]{null, MissionListView.ALL, MissionListView.IN_PROGRESS, MissionListView.ENDED}) {
                 List<Long> list = ids(actor, NO_DATE, view);
@@ -163,11 +173,16 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
             assertThat(ids(f.parent(), proposals, MissionListView.ALL)).isEmpty();
             assertThat(service.getMissionSummary(f.parent(), proposals, MissionListView.ALL).total()).isZero();
         }
-        // 제외만 할 뿐 NULL 기간이나 저장 상태를 보정하지 않는다.
-        assertThat(missions.findAllById(incomplete)).allSatisfy(m -> {
-            assertThat(m.getStartAt() == null || m.getEndAt() == null).isTrue();
-        });
-        assertThat(missions.findAllById(incomplete)).extracting(Mission::getStatus).containsExactlyElementsOf(incompleteStatuses);
+        entityManager.flush();
+        entityManager.clear();
+        Map<Long, MissionPeriodSnapshot> after = snapshotPeriods(incomplete);
+        assertThat(after.keySet()).containsExactlyInAnyOrderElementsOf(incomplete);
+        assertThat(after).containsExactlyInAnyOrderEntriesOf(before);
+    }
+
+    private Map<Long, MissionPeriodSnapshot> snapshotPeriods(List<Long> missionIds) {
+        return missions.findAllById(missionIds).stream().collect(Collectors.toUnmodifiableMap(Mission::getId,
+            m -> new MissionPeriodSnapshot(m.getId(), m.getStartAt(), m.getEndAt(), m.getStatus())));
     }
 
     private List<Long> ids(Long userId, MissionSearchRequest request, MissionListView view) {
@@ -216,6 +231,9 @@ class MissionListIntegrationTest extends MySqlIntegrationTest {
         mission.rejectCompletion();
         mission.requestCompletion();
         histories.save(MissionHistory.create(mission.getId(), mission.getAssignedChildId(), MissionActionType.COMPLETION_RETRIED, null, null));
+    }
+
+    private record MissionPeriodSnapshot(Long id, LocalDateTime startAt, LocalDateTime endAt, MissionStatus status) {
     }
 
     private record Fixture(Long family, Long parent, Long child, Long sibling, Long expiredTodo, Long retry,
