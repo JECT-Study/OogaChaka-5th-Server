@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.sql.DriverManager;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -60,6 +61,38 @@ class MissionSchemaTargetIntegrationTest {
         assertThat(snapshot("db_b")).isEqualTo(beforeB);
     }
 
+    // 같은 연결·스키마라도 다른 이력 표를 선택하면 빈 DB의 첫 객체 생성 전에 중단해야 한다.
+    @Test
+    void 다른_이력_표는_빈_DB의_첫_쓰기_전에_차단한다() throws Exception {
+        try (var connection = DriverManager.getConnection(url("db_b"), "root", MYSQL.getPassword());
+             var statement = connection.createStatement()) {
+            statement.execute("DROP DATABASE db_a");
+            statement.execute("CREATE DATABASE db_a");
+        }
+        var beforeA = snapshot("db_a");
+        var beforeB = snapshot("db_b");
+        Throwable failure = null;
+        try {
+            MissionSchemaMigrationConfig.migrateAfterInspection(new DriverManagerDataSource(url("db_a"), "root", MYSQL.getPassword()),
+                Flyway.configure().dataSource(url("db_a"), "root", MYSQL.getPassword()).table("alternate_history").load());
+        } catch (Throwable observed) {
+            failure = observed;
+        }
+        var afterA = snapshot("db_a");
+        var afterB = snapshot("db_b");
+        // 격리 픽스처의 메타데이터만 선택적으로 보존하며 접속 정보는 기록하지 않는다.
+        String evidence = System.getProperty("mission.schema.evidence");
+        if (evidence != null) {
+            java.nio.file.Files.writeString(java.nio.file.Path.of(evidence),
+                new tools.jackson.databind.ObjectMapper().writeValueAsString(Map.of(
+                    "beforeA", beforeA, "afterA", afterA, "beforeB", beforeB, "afterB", afterB,
+                    "rejected", failure != null)));
+        }
+        assertThat(failure).isInstanceOf(IllegalStateException.class).hasMessageContaining("기동을 중단");
+        assertThat(afterA).isEqualTo(beforeA);
+        assertThat(afterB).isEqualTo(beforeB);
+    }
+
     // 기본 대상의 정상 첫 전환은 연결 DB만 이관하고 명시적 동일 대상 재기동도 다른 DB를 건드리지 않는다.
     @Test
     void 정상_기본_경로와_동일_대상은_유지한다() throws Exception {
@@ -70,7 +103,8 @@ class MissionSchemaTargetIntegrationTest {
         var migratedA = snapshot("db_a");
         assertThat(migratedA).anyMatch(row -> row.contains("condition_version"));
         MissionSchemaMigrationConfig.migrateAfterInspection(app, Flyway.configure()
-            .dataSource(url("db_a"), "root", MYSQL.getPassword()).defaultSchema("db_a").schemas("db_a").load());
+            .dataSource(url("db_a"), "root", MYSQL.getPassword()).defaultSchema("db_a").schemas("db_a")
+            .table("flyway_schema_history").load());
         assertThat(snapshot("db_a")).isEqualTo(migratedA);
         assertThat(snapshot("db_b")).isEqualTo(beforeB);
     }
@@ -83,12 +117,19 @@ class MissionSchemaTargetIntegrationTest {
         List<String> result = new ArrayList<>();
         try (var connection = DriverManager.getConnection(url(database), "root", MYSQL.getPassword());
              var statement = connection.createStatement()) {
-            for (String query : List.of(
+            List<String> queries = new ArrayList<>(List.of(
                 "SELECT table_name,column_name,column_type,is_nullable,column_default FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position",
-                "SELECT table_name,index_name,seq_in_index,column_name,non_unique FROM information_schema.statistics WHERE table_schema=DATABASE() ORDER BY table_name,index_name,seq_in_index",
-                "SELECT installed_rank,version,script,checksum,success FROM flyway_schema_history ORDER BY installed_rank",
-                "SELECT id,nickname,point FROM users ORDER BY id",
-                "SELECT id,title,reward_point,status FROM mission ORDER BY id")) {
+                "SELECT table_name,index_name,seq_in_index,column_name,non_unique FROM information_schema.statistics WHERE table_schema=DATABASE() ORDER BY table_name,index_name,seq_in_index"));
+            List<String> tables = new ArrayList<>();
+            try (var rows = statement.executeQuery("SELECT table_name FROM information_schema.tables WHERE table_schema=DATABASE()")) {
+                while (rows.next()) tables.add(rows.getString(1));
+            }
+            for (String history : List.of("flyway_schema_history", "alternate_history")) {
+                if (tables.contains(history)) queries.add("SELECT installed_rank,version,script,checksum,success FROM " + history + " ORDER BY installed_rank");
+            }
+            if (tables.contains("users")) queries.add("SELECT id,nickname,point FROM users ORDER BY id");
+            if (tables.contains("mission")) queries.add("SELECT id,title,reward_point,status FROM mission ORDER BY id");
+            for (String query : queries) {
                 try (var rows = statement.executeQuery(query)) {
                     while (rows.next()) {
                         StringBuilder row = new StringBuilder();

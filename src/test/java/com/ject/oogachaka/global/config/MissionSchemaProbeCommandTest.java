@@ -98,6 +98,16 @@ class MissionSchemaProbeCommandTest {
             .isInstanceOf(IllegalStateException.class);
     }
 
+    // 같은 연결·스키마여도 다른 이력 표나 판정 불가 설정으로 검사와 실제 이관을 분리하지 못한다.
+    @Test
+    void 유효_이력_표는_검사하는_표와_같아야_한다() {
+        MissionSchemaProbeCommand.validateHistoryTable("flyway_schema_history");
+        for (String table : new String[] {null, "", "alternate_history"}) {
+            assertThatThrownBy(() -> MissionSchemaProbeCommand.validateHistoryTable(table))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("이력 표");
+        }
+    }
+
     private Map<String, MissionSchemaProbeCommand.Applied> completed() {
         return Map.of("13", v13(), "13.1", new MissionSchemaProbeCommand.Applied(14,
             "V13_1__add_mission_condition_version.sql"));

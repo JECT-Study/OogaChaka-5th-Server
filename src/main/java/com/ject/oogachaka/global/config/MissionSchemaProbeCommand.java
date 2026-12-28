@@ -23,7 +23,8 @@ public final class MissionSchemaProbeCommand {
     record Snapshot(boolean mission, boolean otherTables, Set<String> policyColumns, boolean policyIndex,
                     Map<String, Applied> applied, boolean failed, boolean versionColumn,
                     boolean validVersionColumn, boolean invalidValues, boolean checksumsValid) { }
-    private record Inspection(String state, String missionTimelineCapability) { }
+    private record Inspection(String state, String missionTimelineCapability, boolean accountV14,
+                              MissionTimelineSchemaInspection.State timeline) { }
 
     private MissionSchemaProbeCommand() { }
 
@@ -77,12 +78,13 @@ public final class MissionSchemaProbeCommand {
             String configuration = digest(String.join("\0", appUrl, appUser, flywayUrl, flywayUser));
             return "{\"state\":\"" + inspection.state() + "\",\"databaseFingerprint\":\"" + digest(target)
                 + "\",\"configurationFingerprint\":\"" + configuration
-                + "\",\"accountV14\":" + hasV14(migration)
-                + ",\"accountV14Possible\":" + accountBoundary(flyway)
+                + "\",\"accountV14\":" + inspection.accountV14()
+                + ",\"accountV14Possible\":" + inspection.timeline().accountPossible()
                 + ",\"missionTimelineCapability\":" + (inspection.missionTimelineCapability() == null ? "null"
                     : "\"" + inspection.missionTimelineCapability() + "\"")
-                // 최종 승인 전에는 후속 이관을 기존 검사에서 차단하므로 이 응답은 V15 이전에만 생성된다.
-                + ",\"timelineV15\":false,\"timelineV15Possible\":false}";
+                + ",\"timelineV15\":" + inspection.timeline().applied()
+                + ",\"timelineV15Possible\":" + inspection.timeline().possible()
+                + ",\"timelineState\":\"" + inspection.timeline().status() + "\"}";
         }
     }
 
@@ -106,6 +108,7 @@ public final class MissionSchemaProbeCommand {
         String database = target.substring(target.indexOf('\0') + 1);
         var configuration = flyway.getConfiguration();
         validateTargetSchemas(database, configuration.getDefaultSchema(), configuration.getSchemas(), configuration.getInitSql());
+        validateHistoryTable(configuration.getTable());
         String timelineCapability = MissionTimelineCapabilityProbe.inspect(configuration.getClassLoader());
         verifyResources(flyway);
         if (!org.flywaydb.core.api.MigrationVersion.LATEST.equals(flyway.getConfiguration().getTarget())
@@ -113,11 +116,14 @@ public final class MissionSchemaProbeCommand {
         Snapshot snapshot = snapshot(migration, false);
         // pending만 제외하는 읽기 전용 검증 사본이다. 실제 migrate 설정은 변경하지 않는다.
         boolean checksums = readOnlyFlyway(flyway).validateWithResult().validationSuccessful;
-        accountBoundary(flyway);
+        var timeline = MissionTimelineSchemaInspection.inspect(migration, readOnlyFlyway(flyway), snapshot.applied(), timelineCapability);
+        Map<String, Applied> predecessors = new HashMap<>(snapshot.applied());
+        // 승인된 선택적 이관은 자신의 원본·선행·구조 검사를 모두 통과했을 때만 기존 정책과 분리한다.
+        if (timeline.applied()) predecessors.remove("15");
         String state = classify(new Snapshot(snapshot.mission(), snapshot.otherTables(), snapshot.policyColumns(),
-            snapshot.policyIndex(), snapshot.applied(), snapshot.failed(), snapshot.versionColumn(),
+            snapshot.policyIndex(), predecessors, snapshot.failed(), snapshot.versionColumn(),
             snapshot.validVersionColumn(), snapshot.invalidValues(), checksums));
-        return new Inspection(state, timelineCapability);
+        return new Inspection(state, timelineCapability, snapshot.applied().containsKey("14"), timeline);
     }
 
     /** 연결 DB뿐 아니라 Flyway가 실제 선택하거나 생성할 스키마도 같은 대상이어야 한다. */
@@ -131,6 +137,12 @@ public final class MissionSchemaProbeCommand {
             if (!database.equals(schema)) {
                 throw new IllegalStateException("Flyway 유효 대상 DB를 입증하지 못했습니다.");
             }
+        }
+    }
+
+    static void validateHistoryTable(String table) {
+        if (!"flyway_schema_history".equals(table)) {
+            throw new IllegalStateException("Flyway 유효 이력 표와 검사 대상이 일치하지 않습니다.");
         }
     }
 
@@ -202,31 +214,6 @@ public final class MissionSchemaProbeCommand {
                     MessageDigest.getInstance("SHA-256").digest(stream.readAllBytes())))) {
                     throw new IllegalStateException("승인된 연속 이관 원본 필요");
                 }
-            }
-        }
-    }
-
-    private static boolean accountBoundary(Flyway flyway) {
-        boolean possible = false;
-        for (var migration : readOnlyFlyway(flyway).info().all()) {
-            if (migration.getVersion() == null) continue;
-            String version = migration.getVersion().toString().replace('_', '.');
-            if (compare(version, "14") > 0) throw new IllegalStateException("후속 이관 미확인");
-            if (compare(version, "14") == 0) possible = true;
-        }
-        return possible;
-    }
-
-    private static boolean hasV14(Connection connection) throws SQLException {
-        try (var statement = connection.createStatement()) {
-            statement.setQueryTimeout(10);
-            try (var tables = statement.executeQuery("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='flyway_schema_history'")) {
-                tables.next();
-                if (tables.getInt(1) == 0) return false;
-            }
-            try (var rows = statement.executeQuery("SELECT COUNT(*) FROM flyway_schema_history WHERE version='14' AND success=1")) {
-                rows.next();
-                return rows.getInt(1) > 0;
             }
         }
     }

@@ -137,6 +137,9 @@ public interface MissionControllerDocs {
             + "approved 필수, 반려 message 필수. 승인 시 difficulty 선택으로 부모가 난이도를 확정하며 생략/동일 값은 원액 유지, 실제 변경만 재계산한다. "
             + "승인한 부모가 담당 부모가 된다. 예: {approved:true,difficulty:HIGH} → TODO 500P. 반려에 difficulty를 보내면 400. "
             + "기존 미결 제안의 0점·비표준 금액도 난이도를 바꾸기 전까지 유지한다. 성공 200; 중복 승인은 409, 상세 재조회 후 상태 확인한다. "
+            + "난이도를 실제로 바꾸면 conditionVersion이 증가하고 동일 난이도 승인은 기존 버전을 유지한다. 조건 변경 재제안의 양수 버전도 초기화하지 않는다. "
+            + "인증할 자녀는 상세의 최신 conditionVersion을 확인해 두 인증 경로에 expectedConditionVersion으로 전송한다. 구앱은 재조회만으로 해결되지 않는다. "
+            + "앱 지원 확인 전 난이도 변경 승인·조건 변경 재제안의 개방은 외부 전환 절차로 제한해야 한다. 이 API가 앱 지원 여부를 자동 판별하거나 기능을 차단하는 것은 아니다. "
             + "자녀는 403 FORBIDDEN, 미션을 찾을 수 없으면 404 MISSION_NOT_FOUND, 상태 충돌은 409 MISSION_INVALID_STATUS, 사유 누락은 400 INVALID_REQUEST, "
             + "종료일이 이미 지난 요청을 승인하면 400 INVALID_SCHEDULE_TIME이다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
@@ -148,6 +151,9 @@ public interface MissionControllerDocs {
             + "기존 rewardPoint를 그대로 보내거나 생략하면 0점·비표준 금액도 유지한다. 변경 결과와 금액 충돌은 400 INVALID_REQUEST. "
             + "예: {title:다시 읽기,endDate:2026-12-31,difficulty:MEDIUM} → PROPOSED 300P. 성공 200 후 부모 승인 절차가 다시 필요하다. "
             + "성공 응답 유실은 상세로 PROPOSED인지 확인하고 중복 요청 409는 반복하지 않는다. "
+            + "제목·내용·마감·분류·난이도가 실제 바뀌면 conditionVersion이 증가하고 동일 조건은 유지한다. 이후 같은 난이도 승인도 양수를 보존한다. "
+            + "양수 미션의 버전 없는 인증은 409다. 상세 최신 conditionVersion 확인 후 JSON·multipart 인증의 expectedConditionVersion으로 전송해야 하며 구앱의 재조회만으로 해결되지 않는다. "
+            + "이 API에는 앱 지원 여부를 판별하는 전환 차단 설정이 없으므로 지원 확인 전에는 조건 변경 재제안도 외부에서 제한해야 한다. "
             + "담당 자녀가 아니면 403 FORBIDDEN, 미션을 찾을 수 없으면 404 MISSION_NOT_FOUND, 상태 충돌은 409 MISSION_INVALID_STATUS, "
             + "종료일이 오늘보다 이르면 400 INVALID_SCHEDULE_TIME이다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
