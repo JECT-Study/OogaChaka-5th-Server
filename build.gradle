@@ -67,3 +67,24 @@ tasks.register('jasyptEncrypt', JavaExec) {
 tasks.named('processResources') {
     exclude 'application-local.properties'
 }
+
+// 탈퇴 API가 포함된 애플리케이션에서만 실행하는 HTTP·SSE 통합 시험이다.
+sourceSets {
+    withdrawalIntegrationTest {
+        compileClasspath += sourceSets.main.output + sourceSets.test.output
+        runtimeClasspath += output + compileClasspath
+    }
+}
+configurations {
+    withdrawalIntegrationTestImplementation.extendsFrom testImplementation
+    withdrawalIntegrationTestRuntimeOnly.extendsFrom testRuntimeOnly
+}
+tasks.register('withdrawalIntegrationTest', Test) {
+    group = 'verification'
+    description = '실제 탈퇴 뒤 미션 대화·인증 이력·실시간 구독·재가입 격리를 확인한다.'
+    testClassesDirs = sourceSets.withdrawalIntegrationTest.output.classesDirs
+    classpath = sourceSets.withdrawalIntegrationTest.runtimeClasspath
+    useJUnitPlatform()
+    dependsOn tasks.named('testClasses')
+    shouldRunAfter tasks.named('test')
+}
