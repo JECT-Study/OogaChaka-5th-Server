@@ -739,11 +739,29 @@ if ! restore_deployment_restart_policy; then
     echo "[deploy] 배포 실패: 정상 앱은 유지합니다. 재시작 정책을 수동 확인하세요. 백업을 보존합니다." >&2
     exit 1
 fi
+# 이번 교체의 정리 대상과 별도로 남은, 기록이 일치하는 보관본만 안내한다. 자동 삭제하지 않는다.
+retained_archive_id=""
+if [ -z "$LEGACY_CONTAINER" ]; then
+    current="$(find_app_container)"
+    if ! retained_archive_id="$(python3 "$SCHEMA_GUARD" retained-archive --state "$MISSION_SCHEMA_STATE" \
+        --audit "$STAGE/schema-audit.json" --runtime "$STAGE/.env.runtime" --image "$IMAGE" \
+        --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID" --container "$current")"; then
+        echo "[deploy] 배포 실패: 정상 앱은 유지합니다. 잔존 보관본을 수동 확인하고 백업을 보존하세요." >&2
+        exit 1
+    fi
+    if [ -n "$retained_archive_id" ]; then
+        if ! install -m 600 "$MISSION_RESTART_STATE" "$BACKUP/restart-policy-evidence.json"; then
+            echo "[deploy] 배포 실패: 정상 앱과 정책 기록을 유지합니다. 보관본 근거 보존을 수동 확인하세요." >&2
+            exit 1
+        fi
+        echo "[deploy] 정지 보관본을 자동 삭제하지 않았습니다: $retained_archive_id. 다음 배포 전 기록·이미지·관리·동일 DB·설정을 수동 대조하고 승인 후 조치하세요. 백업을 보존합니다." >&2
+    fi
+fi
 if ! finish_restart_policy; then
     echo "[deploy] 배포 실패: 정상 앱은 유지합니다. 재시작 정책 기록을 수동 확인하세요. 백업을 보존합니다." >&2
     exit 1
 fi
-PRESERVE_BACKUP=0
+if [ -z "$retained_archive_id" ]; then PRESERVE_BACKUP=0; fi
 if [ -n "$LEGACY_CONTAINER" ]; then
     if ! docker rm "$LEGACY_CONTAINER"; then
         PRESERVE_BACKUP=1

@@ -42,7 +42,8 @@ if command=='aws':print(os.environ['RUNTIME'] if 'get-parameter' in args else 'f
 elif command=='curl':
     if any('/containers/create?' in a for a in args):
         config=json.load(sys.stdin)
-        if os.environ.get('LEGACY_COPY_FAILURE')=='1':sys.exit(1)
+        if os.environ.get('LEGACY_COPY_FAILURE')=='1':
+            (root/'clone-create-failed').write_text('yes');sys.exit(1)
         number=root/'clone-count';serial=int(number.read_text())+1 if number.exists() else 1;number.write_text(str(serial))
         container='restored-copy-'+str(serial);containers[container]=config['Image'];containers_path.write_text(json.dumps(containers))
         labels=config['Labels'];owners[container]=labels['com.docker.compose.project']+'/'+labels['com.docker.compose.service']
@@ -88,7 +89,8 @@ elif command=='python3':
         (root/'plan-archive-interrupted').write_text('yes');os.kill(os.getppid(),signal.SIGTERM)
     if result==0 and 'mark' in args and mode=='before-start-signal':os.kill(os.getppid(),signal.SIGTERM)
     if result==0 and 'plan-replacement' in args and os.environ.get('UNKNOWN_SCOPE_AFTER_PLAN')=='1':(root/'unexpected-scope').write_text('present')
-    if result==0 and 'plan-replacement' in args and mode=='after-plan-before-replacement':os.kill(os.getppid(),signal.SIGTERM)
+    if result==0 and 'plan-replacement' in args and mode=='after-plan-before-replacement':
+        (root/'before-replacement-interrupted').write_text('yes');os.kill(os.getppid(),signal.SIGTERM)
     sys.exit(result)
 elif command=='docker':
     aliases={hashlib.sha256(name.encode()).hexdigest():name for name in containers}
@@ -493,6 +495,52 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
                     self.assertFalse(journal.exists())
                     self.assertEqual(json.loads((root/'container-images.json').read_text())[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(env['TARGET_IMAGE'].encode()).hexdigest())
 
+    def failed_before_replacement(self):
+        root,env=self.fixture(DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',FAILURE_MODE='after-plan-before-replacement')
+        result,calls,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+        self.assertTrue((root/'before-replacement-interrupted').exists())
+        self.assertTrue(any(c=='python3' and 'plan-replacement' in a for c,a in calls))
+        self.assertFalse((root/'app/.mission-schema-state.json').exists())
+        self.assertEqual((root/'current-id').read_text(),'app-container')
+        self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+        self.assertFalse(any(c=='docker' and a and a[0]=='start' for c,a in calls))
+        journal=root/'app/.mission-restart-policy.json';saved=json.loads(journal.read_text())
+        self.assertIn('currentReplacement',saved);self.assertIsNone(saved['currentReplacement'])
+        identity=hashlib.sha256(b'app-container').hexdigest()
+        self.assertEqual(saved['containerId'],identity);self.assertEqual(saved['restoreSource']['containerId'],identity)
+        self.assertEqual(saved['preparedCurrent']['containerId'],identity)
+        return root,env,journal
+
+    # 교체 전 중단 뒤 같은 원본까지 제거된 경우만 세 전체 ID의 일치·실제 부재로 넘기고 missing-proof는 계속 거절한다.
+    def test_pre_replacement_source_absence_requires_all_existing_id_proofs(self):
+        for invalid in [None,'missing-proof','source-missing','prepared-missing','top-id','source-id','prepared-id','query-error']:
+            with self.subTest(invalid=invalid):
+                root,env,journal=self.failed_before_replacement()
+                (root/'current-id').unlink()
+                saved=json.loads(journal.read_text())
+                if invalid=='missing-proof':saved.pop('currentReplacement')
+                elif invalid=='source-missing':saved.pop('restoreSource')
+                elif invalid=='prepared-missing':saved.pop('preparedCurrent')
+                elif invalid=='top-id':saved['containerId']=None
+                elif invalid=='source-id':saved['restoreSource']['containerId']='f'*64
+                elif invalid=='prepared-id':saved['preparedCurrent']['containerId']='f'*64
+                elif invalid=='query-error':env['EXACT_INVENTORY_FAIL']='1'
+                journal.write_text(json.dumps(saved));before=journal.read_bytes();policy=(root/'policy').read_bytes()
+                fixed=REPOSITORY+'@sha256:'+'c'*64
+                result,calls,starts=self.next_attempt(root,env,FAILURE_MODE='success',TARGET_IMAGE=fixed)
+                self.assertTrue(any(c=='python3' and 'find-forward-candidate' in a for c,a in calls))
+                if invalid is None:
+                    self.assertEqual(result.returncode,0);self.assertEqual(len(starts),1)
+                    self.assertEqual((root/'running').read_text(),'true');self.assertEqual((root/'policy').read_text(),'unless-stopped')
+                    self.assertEqual(json.loads((root/'container-images.json').read_text())[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(fixed.encode()).hexdigest())
+                    self.assertFalse(journal.exists())
+                else:
+                    self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[]);self.assert_no_app_mutations(calls)
+                    self.assertEqual(journal.read_bytes(),before);self.assertEqual((root/'policy').read_bytes(),policy)
+                    self.assertEqual((root/'running').read_text(),'false')
+                    self.assertIn('조회' if invalid=='query-error' else '정확한 대상',result.stderr)
+
     # 실패본 부재는 기록된 전체 ID의 성공한 조회로만 인정하며 이름 변경·조회 오류·대상 불명은 우회하지 않는다.
     def test_absent_failure_requires_exact_inventory_and_valid_identity(self):
         for invalid in ['query-error','missing-id','missing-proof','renamed-present']:
@@ -587,6 +635,48 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
                 self.assertEqual((root/'running').read_text(),'false')
                 reason={'clone-residue':'잔여 보관본','owner':'관리 대상','image':'정확한 대상','database':'정확한 대상','source-policy':'재시작 정책'}[invalid]
                 self.assertIn(reason,result.stderr)
+
+    # 복제 생성 실패와 다음 실패 뒤 수정본이 성공해도 검증된 C0는 삭제하지 않고 정확한 ID·근거와 수동 대조를 안내한다.
+    def test_clone_creation_failure_retry_keeps_verified_archive_after_success(self):
+        root,env=self.fixture(CONTAINER_OWNER='ooga-app-migration/app',DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',
+            LEGACY_COPY_FAILURE='1',ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7',PREVIOUS_DECLARED_RESTART='on-failure:7')
+        first,calls,starts=self.deploy(root,env)
+        self.assertNotEqual(first.returncode,0);self.assertEqual(len(starts),1)
+        self.assertTrue((root/'clone-create-failed').exists());self.assertFalse((root/'clone-created.json').exists())
+        self.assertTrue(any(c=='curl' and any('/containers/create?' in v for v in a) for c,a in calls))
+        self.assertEqual((root/'current-id').read_text(),'app-container')
+        self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+        self.assertFalse(any(c=='docker' and a and a[0]=='start' for c,a in calls))
+        second,calls,starts=self.next_attempt(root,env,TARGET_IMAGE=REPOSITORY+'@sha256:'+'c'*64)
+        self.assertNotEqual(second.returncode,0);self.assertEqual(len(starts),1)
+        self.assertNotEqual((root/'current-id').read_text(),'app-container')
+        self.assertEqual(json.loads((root/'archived-ids.json').read_text()),['app-container'])
+        self.assertEqual(json.loads((root/'archived-running.json').read_text())['app-container'],'false')
+        self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+        self.assertFalse(any(c=='docker' and a and a[0]=='start' for c,a in calls))
+        journal=root/'app/.mission-restart-policy.json';source=json.loads(journal.read_text())['restoreSource']
+        source_id=hashlib.sha256(b'app-container').hexdigest();self.assertEqual(source['containerId'],source_id)
+        fixed=REPOSITORY+'@sha256:'+'d'*64
+        third,calls,starts=self.next_attempt(root,env,FAILURE_MODE='success',TARGET_IMAGE=fixed,TARGET_DECLARED_RESTART='on-failure:3')
+        self.assertEqual(third.returncode,0);self.assertEqual(len(starts),1)
+        self.assertTrue(any(c=='python3' and 'retained-archive' in a for c,a in calls))
+        self.assertFalse(any(c=='docker' and a and a[0]=='rm' and a[-1] in ('app-container',source_id) for c,a in calls))
+        self.assertFalse(any(c=='docker' and a and a[0]=='start' for c,a in calls))
+        self.assertIn(source_id,third.stderr);self.assertIn('다음 배포 전',third.stderr);self.assertIn('수동 대조',third.stderr)
+        self.assertEqual((root/'running').read_text(),'true');self.assertEqual((root/'policy').read_text(),'on-failure')
+        self.assertEqual((root/'retries').read_text(),'3')
+        self.assertEqual(json.loads((root/'container-images.json').read_text())[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(fixed.encode()).hexdigest())
+        self.assertEqual(json.loads((root/'archived-ids.json').read_text()),['app-container'])
+        self.assertEqual(json.loads((root/'archived-running.json').read_text())['app-container'],'false')
+        records=list((root/'app').glob('.deploy.*/previous/restart-policy-evidence.json'))
+        self.assertEqual(len(records),1);self.assertEqual(json.loads(records[0].read_text())['restoreSource'],source)
+        self.assertEqual(records[0].stat().st_mode & 0o777,0o600);self.assertFalse(journal.exists())
+        policy=(root/'policy').read_bytes();current=(root/'current-id').read_text()
+        fourth,calls,starts=self.next_attempt(root,env,PREVIOUS_IMAGE=fixed,PREVIOUS_LABELS=json.dumps({'com.oogachaka.mission-schema':CAPABILITY}),
+            PREVIOUS_DECLARED_RESTART='on-failure:3',TARGET_IMAGE=REPOSITORY+'@sha256:'+'e'*64)
+        self.assertNotEqual(fourth.returncode,0);self.assertEqual(starts,[]);self.assert_no_app_mutations(calls)
+        self.assertEqual((root/'current-id').read_text(),current);self.assertEqual((root/'running').read_text(),'true')
+        self.assertEqual((root/'policy').read_bytes(),policy);self.assertIn('잔여 보관본',fourth.stderr)
 
     # 실패본과 맞는 설정 파일이 있어도 복귀 원본 증거가 없으면 이전 실패 이미지를 먼저 기동하지 않는다.
     def test_stopped_failed_image_is_not_promoted_by_settings_files(self):

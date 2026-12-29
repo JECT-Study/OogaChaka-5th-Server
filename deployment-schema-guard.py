@@ -146,7 +146,10 @@ def verify_preparation_scope(record, runtime, image, current=None):
 
 
 def exact_container_inventory():
-    entries = docker("container", "ls", "--all", "--quiet", "--no-trunc").splitlines()
+    try:
+        entries = docker("container", "ls", "--all", "--quiet", "--no-trunc").splitlines()
+    except ValueError:
+        raise RecoveryEvidenceError("기록된 정확한 컨테이너 조회 실패") from None
     if len(entries) != len(set(entries)) or any(not re.fullmatch("[0-9a-f]{64}", entry) for entry in entries):
         raise RecoveryEvidenceError("기록된 정확한 컨테이너의 존재·부재 조회 미확인")
     return set(entries)
@@ -185,7 +188,10 @@ def archived_source(saved, present, runtime, image):
     actual_policy = restart_policy(json.loads(docker("inspect", "--format", "{{json .HostConfig.RestartPolicy}}", identity)))
     if actual_policy != {"Name": "no", "MaximumRetryCount": 0}:
         raise RecoveryEvidenceError("보관 원본의 자동 재시작 차단 미확인")
-    restart_policy(source.get("originalPolicy"))
+    try:
+        restart_policy(source.get("originalPolicy"))
+    except ValueError:
+        raise RecoveryEvidenceError("보관 원본의 재시작 정책 오류") from None
     return source
 
 
@@ -198,7 +204,19 @@ def find_forward_candidate(journal_path, runtime, image):
     proof = saved.get("currentReplacement")
     if proof is None:
         if saved.get("restoreSource") is not None or saved.get("containerId") is not None:
-            raise RecoveryEvidenceError("기록된 실패 컨테이너의 정확한 대상 미확인")
+            source, current = saved.get("restoreSource"), saved.get("preparedCurrent")
+            identity = saved.get("containerId")
+            if ("currentReplacement" not in saved or not isinstance(source, dict) or not isinstance(current, dict)
+                    or not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{64}", identity)
+                    or source.get("containerId") != identity or current.get("containerId") != identity
+                    or source.get("owner") not in ("app/app", "ooga-app-migration/app") or source.get("owner") != current.get("owner")
+                    or not re.fullmatch("sha256:[0-9a-f]{64}", str(saved.get("imageId", "")))
+                    or any(not re.fullmatch("[0-9a-f]{64}", str(saved.get(field, ""))) for field in ("configurationFingerprint", "databaseFingerprint"))
+                    or any(source.get(field) != saved.get(field) or current.get(field) != saved.get(field)
+                           for field in ("imageId", "configurationFingerprint", "databaseFingerprint"))):
+                raise RecoveryEvidenceError("교체 전 기존 컨테이너의 정확한 대상 근거 미확인")
+            if identity in exact_container_inventory():
+                raise RecoveryEvidenceError("교체 전 기존 컨테이너의 실제 부재 미확인")
         return ""
     if not isinstance(proof, dict) or not isinstance(proof.get("containerId"), str) or not re.fullmatch("[0-9a-f]{64}", proof["containerId"]):
         raise RecoveryEvidenceError("기록된 실패 컨테이너의 정확한 대상 미확인")
@@ -602,6 +620,30 @@ def require_restore_source(journal_path, deployment_id, image, target_image, pre
         raise RecoveryEvidenceError("기동 전 확인한 복귀 원본의 이미지·설정·DB 관계 부재")
 
 
+def retained_archive(journal_path, deployment_id, container, runtime, image):
+    saved = read_state(journal_path)
+    if (not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id
+            or saved.get("containerId") != docker("inspect", "--format", "{{.Id}}", container)):
+        raise RecoveryEvidenceError("정상 앱과 잔존 보관본의 실행 근거 미확인")
+    source = saved.get("restoreSource")
+    if source is None: return ""
+    if not isinstance(source, dict) or not isinstance(source.get("containerId"), str) or not re.fullmatch("[0-9a-f]{64}", source["containerId"]):
+        raise RecoveryEvidenceError("잔존 보관본의 정확한 대상 미확인")
+    identity = source["containerId"]
+    if identity == saved["containerId"] or identity not in exact_container_inventory(): return ""
+    require_managed_container(journal_path, deployment_id, identity, runtime, image)
+    fingerprint, owner = actual_configuration(identity)
+    if (source.get("imageId") != docker("inspect", "--format", "{{.Image}}", identity)
+            or source.get("configurationFingerprint") != fingerprint or source.get("owner") != owner
+            or source.get("databaseFingerprint") != saved.get("databaseFingerprint")
+            or not docker("inspect", "--format", "{{.Name}}", identity).startswith("/oogachaka-app.previous-")
+            or docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", identity) != "false no"
+            or restart_policy(json.loads(docker("inspect", "--format", "{{json .HostConfig.RestartPolicy}}", identity)))
+                != {"Name": "no", "MaximumRetryCount": 0}):
+        raise RecoveryEvidenceError("잔존 보관본의 이미지·대상·관리·정지 근거 미확인")
+    return identity
+
+
 def finish_restart(journal_path, deployment_id, container):
     path = Path(journal_path)
     saved = read_state(path)
@@ -908,7 +950,7 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback", "prepare-previous", "prepare-absent",
-                                         "plan-replacement", "record-current", "policy-current", "check-restore-source", "check-managed", "managed-ids", "confirm-start", "confirm-result", "find-forward-candidate", "deployment-layout", "check-stopped", "finish-restart"])
+                                         "plan-replacement", "record-current", "policy-current", "check-restore-source", "check-managed", "managed-ids", "confirm-start", "confirm-result", "find-forward-candidate", "deployment-layout", "check-stopped", "retained-archive", "finish-restart"])
     for field in ["state", "runtime", "audit", "image"]:
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--previous-runtime")
@@ -931,6 +973,9 @@ def main():
             policy = prepare_previous(args.state, args.audit, args.runtime, args.image, args.previous_runtime,
                 args.previous_project_dir, args.project, args.container, args.restart_state, args.deployment_id)
             print(policy["Name"], policy["MaximumRetryCount"])
+            return 0
+        if args.mode == "retained-archive" and args.restart_state and args.deployment_id and args.container:
+            print(retained_archive(args.restart_state, args.deployment_id, args.container, args.runtime, args.image))
             return 0
         if args.mode == "finish-restart" and args.restart_state and args.deployment_id:
             finish_restart(args.restart_state, args.deployment_id, args.container)
