@@ -260,6 +260,10 @@ print(json.dumps(config))
 # Restore the original container even when the previous deployment has no Compose files.
 restore_legacy_container() {
     local current owner result=0
+    if [ "$LEGACY_RUNNING" != true ]; then
+        echo "[deploy] 이미 정지돼 있던 보관 앱은 자동 복제·재기동하지 않습니다. 원본과 증거를 보존하고 수동 인수하세요." >&2
+        return 1
+    fi
     current="$(find_app_container)" || return 1
 
     if [ "$current" != "$LEGACY_CONTAINER" ]; then
@@ -272,8 +276,12 @@ restore_legacy_container() {
         # 사진이 볼륨에 있으면 볼륨을 연결한 복제본으로 복구하고, 실패하면 보관한 원본으로 되돌린다.
         if [ "$MARKET_IMAGES_IN_VOLUME" = 1 ]; then
             if create_legacy_copy_with_volume; then
-                if [ "$LEGACY_RUNNING" != true ] ||
-                   { docker start "$APP_CONTAINER" && record_restart_container restore && wait_for_app rollback; }; then
+                if ! record_restart_container restore || ! rollback_schema_is_compatible; then
+                    docker rm -f "$APP_CONTAINER" || true
+                    echo "[deploy] 복제 복귀의 관계·기동 승인 미확인. 보관 원본은 삭제하지 않습니다." >&2
+                    return 1
+                fi
+                if docker start "$APP_CONTAINER" && wait_for_app rollback; then
                     if [ "$LEGACY_RUNNING" = true ]; then
                         ROLLBACK_APP_RUNNING_CONFIRMED=1
                     fi
@@ -295,7 +303,7 @@ restore_legacy_container() {
 
     # 이름을 바꾼 뒤이므로 앱 이름으로 시작한다.
     if [ "$LEGACY_RUNNING" = true ]; then
-        docker start "$APP_CONTAINER" && record_restart_container restore && wait_for_app rollback || return 1
+        record_restart_container restore && rollback_schema_is_compatible && docker start "$APP_CONTAINER" && wait_for_app rollback || return 1
         ROLLBACK_APP_RUNNING_CONFIRMED=1
     fi
     return "$result"
@@ -310,7 +318,7 @@ stop_schema_incompatible_apps() {
         [ -n "$container" ] || continue
         if [ "$container" != "$LEGACY_CONTAINER" ]; then
             owner="$(container_owner "$container")" || { result=1; continue; }
-            if [ "$owner" != "$APP_PROJECT/app" ] && [ "$owner" != "app/app" ]; then
+            if [ "$owner" != "$APP_PROJECT/app" ] && [ "$owner" != "app/app" ] && [ "$owner" != "ooga-app-migration/app" ]; then
                 result=1
                 continue
             fi
@@ -419,7 +427,7 @@ audit_schema_database() {
         --runtime "$STAGE/.env.runtime" --project-dir "$STAGE" --project "$APP_PROJECT" --image "$IMAGE" "${containers[@]}"
 }
 
-rollback_schema_is_compatible() {
+prepare_rollback_source() {
     local previous_image
     if [ -n "$LEGACY_CONTAINER" ]; then
         previous_image="$(docker inspect --format '{{.Image}}' "$LEGACY_CONTAINER")" || return 1
@@ -427,11 +435,42 @@ rollback_schema_is_compatible() {
         prepare_rollback_image || return 1
         previous_image="$(docker compose -p app --project-directory "$DEST" config --images app)" || return 1
     fi
+    python3 "$SCHEMA_GUARD" check-restore-source --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+        --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image" --target-image "$IMAGE" \
+        --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID" || return 1
+}
+
+rollback_schema_is_compatible() {
+    local previous_image current
+    local -a stopped=()
+    prepare_rollback_source || return 1
+    if [ -n "$LEGACY_CONTAINER" ]; then
+        previous_image="$(docker inspect --format '{{.Image}}' "$LEGACY_CONTAINER")" || return 1
+    else
+        previous_image="$(docker compose -p app --project-directory "$DEST" config --images app)" || return 1
+    fi
     stop_schema_incompatible_apps || return 1
+    current="$(find_app_container)" || return 1
+    [ -z "$current" ] || stopped+=(--stopped-container "$current")
+    if [ -n "$LEGACY_CONTAINER" ] && [ "$LEGACY_CONTAINER" != "$current" ]; then
+        stopped+=(--stopped-container "$LEGACY_CONTAINER")
+    fi
+    [ "${#stopped[@]}" -gt 0 ] || return 1
     audit_schema_database rollback || return 1
     python3 "$SCHEMA_GUARD" allow-rollback --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
         --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image" --target-image "$IMAGE" \
-        --previous-project-dir "$DEST" --project app
+        --previous-project-dir "$DEST" --project app --deployment-id "$DEPLOYMENT_ID" \
+        --preflight-audit "$STAGE/schema-preflight.json" "${stopped[@]}"
+}
+
+restore_compose_container() {
+    local result=0
+    rollback_schema_is_compatible || return 1
+    docker compose -p app --project-directory "$DEST" up -d --no-deps --pull never app || result=1
+    # up이 실패해도 같은 실행에서 실제 생성된 복귀 컨테이너의 관계를 먼저 보존한다.
+    record_restart_container restore || return 1
+    [ "$result" = 0 ] && wait_for_app rollback || return 1
+    ROLLBACK_APP_RUNNING_CONFIRMED=1
 }
 
 rollback() {
@@ -463,7 +502,7 @@ rollback() {
             fi
         done
 
-        if [ "$restore_failed" != 0 ] || ! rollback_schema_is_compatible; then
+        if [ "$restore_failed" != 0 ] || ! prepare_rollback_source || ! stop_schema_incompatible_apps; then
             stop_schema_incompatible_apps ||
                 echo "[deploy] 앱 중지 확인 실패. 외부 차단을 유지하고 수동 복구하세요." >&2
             echo "[deploy] 비호환 또는 미확인 이미지의 복귀를 차단했습니다. 호환 이미지로 수동 복구하세요." >&2
@@ -477,9 +516,7 @@ rollback() {
            [ -f "$DEST/.env" ]; then
             # 이전 설정에 볼륨이 없어도 이미 볼륨으로 옮긴 사진을 같은 위치에서 읽게 한다.
             { { [ "$MARKET_IMAGES_IN_VOLUME" = 0 ] || write_market_image_override; } &&
-                prepare_rollback_image &&
-                docker compose -p app --project-directory "$DEST" \
-                    up -d --no-deps --pull never app && record_restart_container restore && wait_for_app rollback; } || restore_failed=1
+                restore_compose_container; } || restore_failed=1
         else
             restore_failed=1
         fi
@@ -495,6 +532,9 @@ rollback() {
             echo "[deploy] 이전 배포 상태를 복구했습니다." >&2
         else
             echo "[deploy] 이전 배포 복구 실패. 서버에서 확인해 주세요." >&2
+            if [ "$ROLLBACK_APP_RUNNING_CONFIRMED" = 1 ]; then
+                echo "[deploy] 정상 복귀 앱은 유지합니다. 정책과 기록을 수동 보정하세요. 백업을 보존합니다." >&2
+            fi
             if [ "$ROLLBACK_APP_RUNNING_CONFIRMED" != 1 ]; then
                 stop_schema_incompatible_apps || echo "[deploy] 복귀 앱 정지 확인 실패. 외부 차단을 유지하세요." >&2
             fi
