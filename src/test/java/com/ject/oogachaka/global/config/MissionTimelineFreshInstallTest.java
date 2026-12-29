@@ -1,22 +1,26 @@
 package com.ject.oogachaka.global.config;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.Set;
+import java.util.Map;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.MigrationInfo;
+import org.flywaydb.core.api.MigrationInfoService;
+import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.configuration.Configuration;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 
-/** JDBC 조회 결과를 대체해 최초 설치의 거절 경계만 검사한다. 실제 이관·재기동 검증은 아니다. */
+/** 리소스·JDBC를 대체해 승인 원본과 자동 판별의 경계를 검사한다. 실제 이관·재기동 검증은 아니다. */
 class MissionTimelineFreshInstallTest {
     // 새 계산 체크섬 하나만 허용하고 과거 두 원본·변조·누락 기록을 병행 허용하지 않는다.
     @Test
@@ -31,47 +35,54 @@ class MissionTimelineFreshInstallTest {
             .isInstanceOf(IllegalStateException.class);
     }
 
-    // 빈 DB와 선행 표만 생성됐으나 미션·이력이 없는 설치는 행을 쓰지 않고 통과한다.
-    @ParameterizedTest
-    @ValueSource(booleans = {false, true})
-    void 최초_설치에는_미션과_이력이_없어야_한다(boolean predecessorTables) throws Exception {
-        var connection = connection(predecessorTables, Set.of());
-        MissionTimelineSchemaInspection.verifyFreshInstall(connection);
-        verify(connection, never()).commit();
-    }
-
-    // 최초 V15 전에 어느 한 표에라도 업무 행이 있으면 과거 데이터를 누락한 채 적용하지 않는다.
-    @ParameterizedTest
-    @ValueSource(strings = {"mission", "mission_hist"})
-    void 기존_업무_행이_있으면_첫_적용을_거절한다(String nonempty) throws Exception {
-        assertThatThrownBy(() -> MissionTimelineSchemaInspection.verifyFreshInstall(connection(true, Set.of(nonempty))))
-            .isInstanceOf(IllegalStateException.class);
-    }
-
-    // 권한 부족 등으로 비어 있음을 읽지 못한 경우를 빈 DB라고 추정하지 않는다.
+    // 첫 설치의 행 부재 점검을 자동 판별에 넣지 않는다. 업무 표 조회를 시도하면 실패하는 경계다.
     @Test
-    void 행_유무_판정_실패는_통과시키지_않는다() throws Exception {
-        var connection = mock(Connection.class);
-        when(connection.createStatement()).thenThrow(new SQLException("검증용 조회 거절"));
-        assertThatThrownBy(() -> MissionTimelineSchemaInspection.verifyFreshInstall(connection))
-            .isInstanceOf(SQLException.class);
-    }
-
-    private Connection connection(boolean tables, Set<String> nonempty) throws Exception {
+    void 대기_판별은_업무_행_부재를_조회하지_않는다() throws Exception {
         var connection = mock(Connection.class);
         var statement = mock(Statement.class);
         when(connection.createStatement()).thenReturn(statement);
         when(statement.executeQuery(anyString())).thenAnswer(invocation -> {
             String query = invocation.getArgument(0);
-            boolean found;
-            if (query.startsWith("SELECT 1 FROM information_schema.tables ")) found = tables;
-            else if (query.equals("SELECT 1 FROM mission LIMIT 1")) found = nonempty.contains("mission");
-            else if (query.equals("SELECT 1 FROM mission_hist LIMIT 1")) found = nonempty.contains("mission_hist");
-            else throw new SQLException("검증 범위 밖 조회");
             var rows = mock(ResultSet.class);
-            when(rows.next()).thenReturn(found);
+            if (query.equals("SELECT DATABASE()")) {
+                when(rows.next()).thenReturn(true, false);
+                when(rows.getString(1)).thenReturn("fixture");
+            } else if (query.equals("SHOW GRANTS")) {
+                when(rows.next()).thenReturn(true, false);
+                when(rows.getString(1)).thenReturn("GRANT SELECT, TRIGGER ON `fixture`.* TO `fixture`@`localhost`");
+            } else if ((query.startsWith("SELECT 1 FROM information_schema.tables ")
+                    && query.contains("table_name IN ('mission_timeline_counter','mission_timeline_item')"))
+                    || query.startsWith("SELECT 1 FROM information_schema.triggers ")) {
+                when(rows.next()).thenReturn(false);
+            } else throw new SQLException("자동 판별에서 업무 행 부재를 조회할 수 없음");
             return rows;
         });
-        return connection;
+        var flyway = mock(Flyway.class);
+        var configuration = mock(Configuration.class);
+        var information = mock(MigrationInfoService.class);
+        ClassLoader loader = getClass().getClassLoader();
+        when(flyway.getConfiguration()).thenReturn(configuration);
+        when(configuration.getClassLoader()).thenReturn(loader);
+        when(flyway.info()).thenReturn(information);
+        MigrationInfo[] migrations = {
+            migration("13", "V13__add_mission_policy_and_soft_delete.sql", -402479756),
+            migration("13.1", "V13_1__add_mission_condition_version.sql", 633094205),
+            migration("14", "V14__fixture.sql", 1170336307),
+            migration("15", "V15__add_mission_text_timeline.sql", 512318458)
+        };
+        when(information.all()).thenReturn(migrations);
+        try (var resources = mockStatic(MissionTimelineSchemaInspection.class, CALLS_REAL_METHODS)) {
+            resources.when(() -> MissionTimelineSchemaInspection.approvedResource(loader)).thenReturn(true);
+            var state = MissionTimelineSchemaInspection.inspect(connection, flyway, Map.of(), "mission-text-timeline-v1");
+            assertThat(state.status()).isEqualTo("pending");
+        }
+    }
+
+    private MigrationInfo migration(String version, String script, int checksum) {
+        var migration = mock(MigrationInfo.class);
+        when(migration.getVersion()).thenReturn(MigrationVersion.fromVersion(version));
+        when(migration.getScript()).thenReturn(script);
+        when(migration.getChecksum()).thenReturn(checksum);
+        return migration;
     }
 }

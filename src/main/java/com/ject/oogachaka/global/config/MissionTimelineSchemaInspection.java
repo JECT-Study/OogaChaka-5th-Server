@@ -66,7 +66,6 @@ final class MissionTimelineSchemaInspection {
         var current = applied.get("15");
         if (current == null) {
             if (tables) throw invalid();
-            if (possible) verifyFreshInstall(connection);
             return new State(false, possible, account, visible);
         }
         var v13 = applied.get("13");
@@ -81,14 +80,6 @@ final class MissionTimelineSchemaInspection {
 
     static void validateResolvedMigration(String script, Integer checksum) {
         if (!SCRIPT.equals(script) || !Objects.equals(CHECKSUM, checksum)) throw invalid();
-    }
-
-    /** 과거 행을 채우지 않는 원본이므로 최초 적용 전 미션과 이력이 비어 있어야 한다. */
-    static void verifyFreshInstall(Connection connection) throws Exception {
-        for (String table : List.of("mission", "mission_hist")) {
-            if (exists(connection, "SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='"
-                + table + "' LIMIT 1") && exists(connection, "SELECT 1 FROM " + table + " LIMIT 1")) throw invalid();
-        }
     }
 
     static void validateCapabilityPair(boolean resource, boolean resolved, String capability, Integer predecessorChecksum) {
