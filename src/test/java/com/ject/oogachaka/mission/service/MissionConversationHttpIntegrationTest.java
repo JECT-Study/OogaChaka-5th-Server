@@ -238,6 +238,35 @@ class MissionConversationHttpIntegrationTest {
         assertThat(items(child, "")).hasSize(4);
     }
 
+    // 선택자만 있거나 비가시 문자와 섞인 본문은 거절하고 실제 문자·결합 기호·보충 평면 선택자의 원문은 보존한다.
+    @Test
+    void 변형선택자만_있는_본문은_거절하고_실제문자와의_조합은_원문으로_보존한다() throws Exception {
+        var selectors = new StringBuilder();
+        for (int code : new int[]{0x180B, 0x180C, 0x180D, 0x180F}) selectors.appendCodePoint(code);
+        for (int code = 0xFE00; code <= 0xFE0F; code++) selectors.appendCodePoint(code);
+        for (int code = 0xE0100; code <= 0xE01EF; code++) selectors.appendCodePoint(code);
+        String allSelectors = selectors.toString();
+        long rowsBefore = jdbc.queryForObject("SELECT COUNT(*) FROM mission_timeline_item WHERE mission_id=?", Long.class, mission);
+        for (String body : List.of("\u180b", "\u180c", "\u180d", "\u180f", "\ufe00", "\ufe0f",
+            new String(java.lang.Character.toChars(0xE0100)), new String(java.lang.Character.toChars(0xE01EF)), allSelectors,
+            "\u200b\u034f \u3000" + allSelectors + "\u200d")) {
+            text(child, UUID.randomUUID().toString(), body, 400);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mission_timeline_item WHERE mission_id=?", Long.class, mission))
+            .isEqualTo(rowsBefore);
+        var validBodies = List.of("\u1820\u180b", "\u1820\u180f", "漢" + new String(java.lang.Character.toChars(0xE0100)),
+            "漢" + new String(java.lang.Character.toChars(0xE01EF)), "❤️", "e\u0301", "\u0301", "\u1820" + allSelectors);
+        for (int index = 0; index < validBodies.size(); index++) {
+            String key = "selector-valid-" + index;
+            String body = validBodies.get(index);
+            assertThat(text(child, key, body, 200).data().path("text").asText()).isEqualTo(body);
+            assertThat(jdbc.queryForObject("SELECT text FROM mission_timeline_item WHERE mission_id=? AND client_message_id=?",
+                String.class, mission, key)).isEqualTo(body);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM mission_timeline_item WHERE mission_id=?", Long.class, mission))
+            .isEqualTo(rowsBefore + validBodies.size());
+    }
+
     // 마감 뒤와 인증 반려·완료 상태에서도 문자를 허용하고 상태·사진·보상을 바꾸지 않아야 한다.
     @ParameterizedTest
     @ValueSource(strings = {"TODO", "REJECTED", "VERIFICATION_REQUESTED", "COMPLETED"})

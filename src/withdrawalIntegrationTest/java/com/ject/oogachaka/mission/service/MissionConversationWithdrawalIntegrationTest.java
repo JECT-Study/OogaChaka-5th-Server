@@ -90,9 +90,10 @@ class MissionConversationWithdrawalIntegrationTest {
         String path="/api/v1/missions/"+mission;
         String cursor=call(child,"GET",path+"/timeline",null,200).path("nextCursor").asText();
         try(var first=new Stream(parent,cursor);var second=new Stream(child,cursor);var withdrawn=new Stream(departing,cursor)) {
-            PollGateConfiguration.pause();
+            var gate=PollGateConfiguration.pause(Set.of(parent,child,departing));
             try {
-                assertThat(PollGateConfiguration.entered.await(4,TimeUnit.SECONDS)).isTrue();
+                assertThat(gate.entered.await(4,TimeUnit.SECONDS)).isTrue();
+                assertThat(gate.arrived).containsExactlyInAnyOrder(parent,child,departing);
                 call(departing,"POST",path+"/messages",Map.of("clientMessageId","before-withdrawal","text","남기는 문자"),200);
                 call(child,"POST",path+"/completion-requests",Map.of("imageUrl","https://example.test/withdrawal-proof.jpg","message","인증"),200);
                 call(departing,"POST",path+"/completion-decision",Map.of("approved",true),200);
@@ -105,7 +106,7 @@ class MissionConversationWithdrawalIntegrationTest {
                     var after=call(viewer,"GET",path+"/timeline",null,200);
                     assertFormerNamesHidden(after,4);assertThat(preservedFields(after)).isEqualTo(beforeWithdrawal);
                 }
-            } finally { PollGateConfiguration.resume(); }
+            } finally { gate.resume(); }
             for(long sequence=2;sequence<=4;sequence++) {
                 JsonNode a=first.next(),b=second.next();assertThat(a).isEqualTo(b);assertThat(a.path("sequence").asLong()).isEqualTo(sequence);
                 if(a.path("senderUserId").asLong()==departing)assertThat(a.path("senderNickname").isNull()).isTrue();
@@ -180,9 +181,26 @@ class MissionConversationWithdrawalIntegrationTest {
     /** SSE 조회 직전에만 멈추며 트랜잭션이나 DB 잠금을 잡은 채 HTTP 탈퇴를 기다리지 않는다. */
     @TestConfiguration(proxyBeanMethods=false)
     static class PollGateConfiguration {
-        static volatile CountDownLatch release=new CountDownLatch(0),entered=new CountDownLatch(0);
-        static void pause(){entered=new CountDownLatch(2);release=new CountDownLatch(1);}
-        static void resume(){release.countDown();}
+        static volatile Gate current=new Gate(Set.of());
+        static Gate pause(Set<Long> subscribers){var next=new Gate(subscribers);current=next;return next;}
+        static void resume(){current.resume();}
+
+        // 이 시험은 서로 다른 세 사용자의 구독을 하나씩 열므로 사용자 ID마다 도착을 한 번만 센다.
+        static final class Gate {
+            final Set<Long> expected;
+            final Set<Long> arrived=ConcurrentHashMap.newKeySet();
+            final CountDownLatch entered,release;
+            Gate(Set<Long> subscribers){
+                expected=Set.copyOf(subscribers);entered=new CountDownLatch(expected.size());
+                release=new CountDownLatch(expected.isEmpty()?0:1);
+            }
+            void arriveAndAwait(Long userId)throws InterruptedException {
+                if(!expected.contains(userId))return;
+                if(arrived.add(userId))entered.countDown();
+                if(!release.await(20,TimeUnit.SECONDS))throw new IllegalStateException("시험 조회 재개 시간 초과");
+            }
+            void resume(){release.countDown();}
+        }
         @Bean static org.springframework.beans.factory.config.BeanPostProcessor pollGate(){
             return new org.springframework.beans.factory.config.BeanPostProcessor(){
                 @Override public Object postProcessAfterInitialization(Object bean,String name){
@@ -191,7 +209,8 @@ class MissionConversationWithdrawalIntegrationTest {
                     proxy.addAdvice((org.aopalliance.intercept.MethodInterceptor) invocation->{
                         if(invocation.getMethod().getName().equals("list")&&Thread.currentThread().getName().equals("mission-timeline-stream")) {
                             assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
-                            entered.countDown();if(!release.await(20,TimeUnit.SECONDS))throw new IllegalStateException("시험 조회 재개 시간 초과");
+                            Gate observed=current;
+                            observed.arriveAndAwait((Long)invocation.getArguments()[0]);
                         }
                         return invocation.proceed();
                     });return proxy.getProxy();

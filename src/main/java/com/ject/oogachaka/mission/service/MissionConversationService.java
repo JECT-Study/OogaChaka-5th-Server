@@ -151,6 +151,7 @@ public class MissionConversationService {
         return !Character.isWhitespace(code) && !Character.isSpaceChar(code)
             && type != Character.CONTROL && type != Character.FORMAT && type != Character.SURROGATE
             && code != 0x034F && code != 0x115F && code != 0x1160 && code != 0x3164 && code != 0xFFA0 && code != 0x2800
+            && !(code >= 0x180B && code <= 0x180D) && code != 0x180F
             && !(code >= 0xFE00 && code <= 0xFE0F) && !(code >= 0xE0100 && code <= 0xE01EF);
     }
 
