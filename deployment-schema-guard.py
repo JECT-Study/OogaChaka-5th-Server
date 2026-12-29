@@ -112,7 +112,7 @@ def prepare_stopped_forward(audit_path, runtime, image, container, journal_path,
     saved = read_state(journal_path)
     audit = read_state(audit_path)
     fingerprint, owner = actual_configuration(container)
-    replacement = saved.get("replacement") if saved else None
+    replacement = saved.get("currentReplacement") if saved else None
     if (not saved or saved.get("kind") != "mission-restart-policy" or not audit
             or audit.get("quiesced") is not False or audit.get("deploymentId") != deployment_id or audit.get("image") != image
             or docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", container) != "false no"
@@ -123,18 +123,25 @@ def prepare_stopped_forward(audit_path, runtime, image, container, journal_path,
             or fingerprint != saved.get("configurationFingerprint")
             or not trusted_image(saved.get("imageId", ""), image)
             or not isinstance(replacement, dict)
+            or replacement.get("containerId") != saved.get("containerId")
             or replacement.get("imageId") != saved.get("imageId")
+            or replacement.get("databaseFingerprint") != saved.get("databaseFingerprint")
             or replacement.get("configurationFingerprint") != fingerprint
             or replacement.get("owner") != owner
             or not isinstance(saved.get("lastDeploymentId"), str) or not saved["lastDeploymentId"]):
         raise RecoveryEvidenceError("복구 설정 부재와 확인된 정지 실패본의 교체 근거 미확인")
     created = created_nanos(docker("inspect", "--format", "{{.Created}}", container))
-    if not creation_in_range(created, replacement.get("plannedAtNanos"), time.time_ns()):
+    confirmed = replacement.get("confirmedAtNanos")
+    if (created != replacement.get("createdAtNanos")
+            or not creation_in_range(confirmed, created, time.time_ns())
+            or (replacement.get("sourceContainerId") != replacement["containerId"]
+                and not creation_in_range(created, replacement.get("plannedAtNanos"), confirmed))):
         raise RecoveryEvidenceError("정지 실패본의 직전 생성·교체 시점 미확인")
     policy = restart_policy(saved.get("originalPolicy"))
     if policy != restart_policy(replacement.get("policy")):
         raise RecoveryEvidenceError("정지 실패본 자신의 선언 정책 출처 불일치")
-    saved.update(lastDeploymentId=deployment_id, preparedAtNanos=time.time_ns(), restoreSource=None, forwardOnly=True)
+    saved.update(lastDeploymentId=deployment_id, preparedAtNanos=time.time_ns(), restoreSource=None, forwardOnly=True,
+                 preparedCurrent=dict(replacement))
     write_state(journal_path, saved)
     print("[deploy] 확인된 정지 실패본의 전진 전용 재개입니다. 이전 앱 자동 복귀는 차단합니다.", file=sys.stderr)
     return policy
@@ -213,7 +220,9 @@ def prepare_previous(state, audit_path, runtime, image, previous_runtime, previo
             return prepare_stopped_forward(audit_path, runtime, image, container, journal_path, deployment_id)
         source = previous_source
     write_state(path, dict(identity, format=2, kind="mission-restart-policy", originalPolicy=original,
-                          lastDeploymentId=deployment_id, restoreSource=source, preparedAtNanos=time.time_ns()))
+                          lastDeploymentId=deployment_id, restoreSource=source, preparedAtNanos=time.time_ns(),
+                          currentReplacement=saved.get("currentReplacement") if saved else None,
+                          preparedCurrent=dict(identity, owner=owner)))
     return original
 
 
@@ -259,30 +268,127 @@ def record_current(journal_path, deployment_id, container, role, runtime):
     if not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id:
         raise RecoveryEvidenceError("현재 실행의 컨테이너 교체 근거 미확인")
     identity = docker("inspect", "--format", "{{.Id}}", container)
+    fingerprint, owner = actual_configuration(container)
+    image_id = docker("inspect", "--format", "{{.Image}}", container)
     if identity == saved.get("containerId"):
+        # 재사용·교체 전 중단은 다음 계획의 결과가 아니다. 확인된 현재 근거와 정책을 바꾸지 않는다.
+        current = saved.get("currentReplacement")
+        if (image_id != saved.get("imageId") or fingerprint != saved.get("configurationFingerprint")
+                or fingerprint != database_fingerprint(runtime)
+                or (isinstance(current, dict) and owner != current.get("owner"))):
+            raise RecoveryEvidenceError("재사용 컨테이너의 기존 이미지·설정·관리 주체 불일치")
         return
     expected = saved.get("replacement") if role == "target" else saved.get("restoreSource")
     if not isinstance(expected, dict):
         raise RecoveryEvidenceError("승인한 컨테이너 교체 관계 부재")
-    fingerprint, owner = actual_configuration(container)
-    image_id = docker("inspect", "--format", "{{.Image}}", container)
     if (image_id != expected.get("imageId") or fingerprint != expected.get("configurationFingerprint")
             or fingerprint != database_fingerprint(runtime)
             or owner not in (expected.get("owner"), "app/app" if role == "restore" else expected.get("owner"))):
         raise RecoveryEvidenceError("관리 대상·이미지·설정의 교체 관계 불일치")
-    if identity != expected.get("containerId"):
-        created = created_nanos(docker("inspect", "--format", "{{.Created}}", container))
-        planned = expected.get("plannedAtNanos") if role == "target" else saved.get("preparedAtNanos")
-        if not creation_in_range(created, planned, time.time_ns()):
-            raise RecoveryEvidenceError("현재 실행에서 생성된 교체 컨테이너 미확인")
+    created = created_nanos(docker("inspect", "--format", "{{.Created}}", container))
+    confirmed = time.time_ns()
+    planned = expected.get("plannedAtNanos") if role == "target" else saved.get("preparedAtNanos")
+    if identity != expected.get("containerId") and not creation_in_range(created, planned, confirmed):
+        raise RecoveryEvidenceError("현재 실행에서 생성된 교체 컨테이너 미확인")
     actual = restart_policy(json.loads(docker("inspect", "--format", "{{json .HostConfig.RestartPolicy}}", container)))
     original = restart_policy(expected["policy"] if role == "target" else expected["originalPolicy"])
     if role == "target" and actual != original:
         raise RecoveryEvidenceError("교체 앱 자신의 선언 정책 미확인")
-    # 복귀는 같은 실행의 확인된 원본 이미지·설정을 복원한 경우에만 원래 의도를 계승한다.
+    # 다음 계획과 별도로 실제 새 컨테이너의 검증을 마친 뒤에만 현재 근거를 갱신한다.
+    current = dict(containerId=identity, imageId=image_id, owner=owner,
+                   databaseFingerprint=saved["databaseFingerprint"], configurationFingerprint=fingerprint,
+                   createdAtNanos=created, confirmedAtNanos=confirmed, plannedAtNanos=planned,
+                   sourceContainerId=expected.get("containerId"), deploymentId=deployment_id, policy=original)
     saved.update(containerId=identity, imageId=image_id, configurationFingerprint=fingerprint,
-                 originalPolicy=original, absent=False)
+                 originalPolicy=original, absent=False, currentReplacement=current)
     write_state(journal_path, saved)
+
+
+def require_managed_container(journal_path, deployment_id, container, runtime, target_image):
+    saved = read_state(journal_path)
+    if not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id:
+        raise RecoveryEvidenceError("현재 실행의 관리 근거 미확인")
+    identity = docker("inspect", "--format", "{{.Id}}", container)
+    image = docker("inspect", "--format", "{{.Image}}", container)
+    fingerprint, owner = actual_configuration(container)
+    known = [saved.get(field) for field in ("preparedCurrent", "currentReplacement", "restoreSource")]
+    if (fingerprint != database_fingerprint(runtime) or not trusted_image(image, target_image)
+            or not any(isinstance(proof, dict) and proof.get("containerId") == identity
+                and proof.get("imageId") == image and proof.get("configurationFingerprint") == fingerprint
+                and proof.get("databaseFingerprint") == saved.get("databaseFingerprint")
+                and proof.get("owner") == owner for proof in known)):
+        raise RecoveryEvidenceError("이 실행에서 확인한 컨테이너·이미지·대상 근거 불일치")
+
+
+def managed_container_ids(journal_path, deployment_id):
+    saved = read_state(journal_path)
+    if not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id:
+        raise RecoveryEvidenceError("현재 실행의 관리 목록 미확인")
+    known = {proof["containerId"] for field in ("preparedCurrent", "currentReplacement", "restoreSource")
+             if isinstance((proof := saved.get(field)), dict) and proof.get("containerId")}
+    present = set(docker("container", "ls", "--all", "--quiet", "--no-trunc").splitlines())
+    return sorted(known & present)
+
+
+def check_compose_scope(project_dir, project, stopped_containers):
+    selected = set(docker("compose", "-p", project, "--project-directory", project_dir,
+                          "ps", "--all", "--quiet", "app").splitlines())
+    named = set(docker("container", "ls", "--all", "--quiet", "--no-trunc",
+                       "--filter", "name=^/oogachaka-app$").splitlines())
+    if not selected.issubset(set(stopped_containers)) or not named.issubset(set(stopped_containers)):
+        raise RecoveryEvidenceError("기동 직전 선택 범위에 검증하지 않은 앱이 있음")
+
+
+def confirm_start(journal_path, deployment_id, audit_path, runtime, image, stopped_containers, project_dir, project):
+    saved = read_state(journal_path)
+    audit = read_state(audit_path)
+    if (not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id or not audit
+            or audit.get("deploymentId") != deployment_id
+            or audit.get("stoppedContainers") != sorted(stopped_containers)):
+        raise RecoveryEvidenceError("기동 직전 현재 실행과 정지 대상 근거 미확인")
+    check_compose_scope(project_dir, project, stopped_containers)
+    if stopped_containers:
+        for container in stopped_containers:
+            require_managed_container(journal_path, deployment_id, container, runtime, image)
+        confirm_stopped(stopped_containers)
+    else:
+        if saved.get("absent") is not True or saved.get("preparedCurrent") is not None:
+            raise RecoveryEvidenceError("기존 앱 부재 근거 없이 빈 정지 목록을 허용할 수 없음")
+        if docker("container", "ls", "--all", "--quiet", "--no-trunc", "--filter", "name=^/oogachaka-app$"):
+            raise RecoveryEvidenceError("빈 설치 검사 이후 앱이 생겨 기동을 중단함")
+    # 느릴 수 있는 조회가 모두 끝난 뒤 검사 시작 시각부터의 유효성을 마지막으로 확인한다.
+    checked_audit(audit_path, runtime, image)
+
+
+def confirm_result(journal_path, deployment_id, runtime, image, project_dir, project, role):
+    saved = read_state(journal_path)
+    if not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id:
+        raise RecoveryEvidenceError("기동 결과의 실행 근거 미확인")
+    ids = docker("compose", "-p", project, "--project-directory", project_dir,
+                 "ps", "--all", "--quiet", "app").splitlines()
+    if not ids or len(set(ids)) != len(ids):
+        raise RecoveryEvidenceError("기동 결과에 예상 앱이 없거나 식별자가 중복됨")
+    named = [container for container in ids
+             if docker("inspect", "--format", "{{.Name}}", container) == "/oogachaka-app"]
+    if len(named) != 1:
+        raise RecoveryEvidenceError("예상 앱 이름의 단일 실행을 입증하지 못함")
+    expected = saved.get("replacement") if role == "target" else saved.get("restoreSource")
+    fingerprint, owner = actual_configuration(named[0])
+    if (not isinstance(expected, dict) or fingerprint != database_fingerprint(runtime)
+            or fingerprint != expected.get("configurationFingerprint")
+            or docker("inspect", "--format", "{{.Image}}", named[0]) != expected.get("imageId")
+            or owner not in (expected.get("owner"), "app/app" if role == "restore" else expected.get("owner"))):
+        raise RecoveryEvidenceError("기동 결과가 승인한 앱·이미지·설정과 다름")
+    others = set(ids) | set(managed_container_ids(journal_path, deployment_id))
+    for container in others:
+        if container != named[0]:
+            # 다른 이름·라벨만으로 조작하지 않는다. 이 실행의 근거가 있어도 다중 기동은 실패다.
+            require_managed_container(journal_path, deployment_id, container, runtime, image)
+            if docker("inspect", "--format", "{{.State.Running}}", container) != "false":
+                raise RecoveryEvidenceError("관리 앱의 다중 실행을 감지함")
+    if docker("inspect", "--format", "{{.State.Running}}", named[0]) != "true":
+        raise RecoveryEvidenceError("예상 앱이 실행 상태가 아님")
+    record_current(journal_path, deployment_id, named[0], role, runtime)
 
 
 def current_policy(journal_path, deployment_id, container):
@@ -518,8 +624,23 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
     audit = checked_audit(audit_path, runtime, target_image)
     if database_fingerprint(previous_runtime) != database_fingerprint(runtime):
         return False
+    if not previous_dir or not project:
+        return False
+    check_compose_scope(previous_dir, project, stopped_containers or [])
+    own_audit = None
+    marker_exists = Path(path).exists() or Path(path).is_symlink()
+    if audit.get("timelineV15Possible") is True and audit.get("timelineV15") is False:
+        # 현재 기동 표식도 DB 쓰기도 시작되지 않은 경로만 기존 복귀 조건으로 보낸다.
+        if (marker_exists or audit.get("timelineState") != "pending"
+                or audit.get("timelineAbsenceProven") is not True):
+            return False
+        confirm_stopped(stopped_containers)
+        if audit.get("stoppedContainers") != sorted(stopped_containers):
+            return False
     if audit["state"] in ("fresh", "pre-v13"):
-        return not Path(path).exists() and audit.get("timelineV15Possible") is not True
+        confirm_stopped(stopped_containers)
+        checked_audit(audit_path, runtime, target_image)
+        return not marker_exists
     if audit["state"] != "complete" or not compatible(image, target_image):
         return False
     prior = read_state(path)
@@ -528,8 +649,8 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
     if account_required and docker("image", "inspect", "--format",
             '{{index .Config.Labels "com.ject.oogachaka.account-policy"}}', image) != "withdrawal-v1":
         return False
-    if timeline_boundary(audit, prior):
-        # 대기 상태의 복귀 예외는 추가하지 않는다. 양쪽 이미지의 완료 판별이 필요하다.
+    if audit.get("timelineV15") is True or (prior is not None and prior.get("timelineBoundary") is True):
+        # 적용되거나 기동 경계를 넘은 뒤에는 양쪽 이미지의 완료 판별이 필요하다.
         if audit.get("timelineV15") is not True or not previous_dir or not project:
             return False
         confirm_stopped(stopped_containers)
@@ -544,6 +665,7 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
         if len(candidates) != 1:
             return False
         previous_image = candidates[0]
+        own_audit = str(Path(audit_path).with_name("rollback-image-audit.json"))
         if docker("image", "inspect", "--format", "{{.Id}}", image) != docker("image", "inspect", "--format", "{{.Id}}", previous_image):
             return False
         old_image = os.environ.get("APP_IMAGE")
@@ -568,13 +690,17 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
         # 두 번째 프로브 지연과 실제 정지 재조회까지 포함한 실사용 직전의 두 유효성을 다시 확인한다.
         checked_audit(audit_path, runtime, target_image)
         checked_audit(str(Path(audit_path).with_name("rollback-image-audit.json")), previous_runtime, previous_image)
+    confirm_stopped(stopped_containers)
+    checked_audit(audit_path, runtime, target_image)
+    if own_audit is not None:
+        checked_audit(own_audit, previous_runtime, previous_image)
     return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback", "prepare-previous", "prepare-absent",
-                                         "plan-replacement", "record-current", "policy-current", "check-restore-source", "finish-restart"])
+                                         "plan-replacement", "record-current", "policy-current", "check-restore-source", "check-managed", "managed-ids", "confirm-start", "confirm-result", "finish-restart"])
     for field in ["state", "runtime", "audit", "image"]:
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--previous-runtime")
@@ -616,6 +742,19 @@ def main():
             return 0
         if args.mode == "check-restore-source" and args.restart_state and args.deployment_id and args.target_image and args.previous_runtime:
             require_restore_source(args.restart_state, args.deployment_id, args.image, args.target_image, args.previous_runtime)
+            return 0
+        if args.mode == "managed-ids" and args.restart_state and args.deployment_id:
+            print("\n".join(managed_container_ids(args.restart_state, args.deployment_id)))
+            return 0
+        if args.mode == "check-managed" and args.restart_state and args.deployment_id and args.container:
+            require_managed_container(args.restart_state, args.deployment_id, args.container, args.runtime, args.image)
+            return 0
+        if args.mode == "confirm-start" and args.restart_state and args.deployment_id and args.project_dir and args.project:
+            confirm_start(args.restart_state, args.deployment_id, args.audit, args.runtime, args.image,
+                          args.stopped_container, args.project_dir, args.project)
+            return 0
+        if args.mode == "confirm-result" and args.restart_state and args.deployment_id and args.project_dir and args.project and args.role:
+            confirm_result(args.restart_state, args.deployment_id, args.runtime, args.image, args.project_dir, args.project, args.role)
             return 0
         if args.mode == "precheck" and args.project_dir and args.project:
             precheck_image(args.state, args.project_dir, args.project, args.image)

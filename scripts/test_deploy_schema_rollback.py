@@ -17,7 +17,7 @@ RUNTIME = ("SPRING_DATASOURCE_URL=jdbc:mysql://db.invalid/example\nSPRING_DATASO
            "SPRING_DATASOURCE_PASSWORD=fixture-only\nSPRING_FLYWAY_USER=fixture\nSPRING_FLYWAY_PASSWORD=fixture-only\n")
 
 FAKE = r'''
-import datetime,hashlib,json,os,pathlib,signal,subprocess,sys
+import datetime,hashlib,json,os,pathlib,signal,subprocess,sys,time
 root=pathlib.Path(os.environ['FIXTURE_ROOT']);command=pathlib.Path(sys.argv[0]).name;args=sys.argv[1:]
 with (root/'calls.jsonl').open('a') as stream:stream.write(json.dumps([command,args])+'\n')
 mode=os.environ['FAILURE_MODE'];policy=root/'policy';running=root/'running';retries=root/'retries'
@@ -31,6 +31,9 @@ temporary=images_path.with_suffix('.'+str(os.getpid())+'.tmp');temporary.write_t
 containers_path=root/'container-images.json'
 containers=json.loads(containers_path.read_text()) if containers_path.exists() else {'app-container':image_id(os.environ['PREVIOUS_IMAGE'])}
 owners_path=root/'container-owners.json';owners=json.loads(owners_path.read_text()) if owners_path.exists() else {'app-container':os.environ.get('CONTAINER_OWNER','app/app')}
+archives_path=root/'archived-ids.json';archives=json.loads(archives_path.read_text()) if archives_path.exists() else []
+archive_running_path=root/'archived-running.json';archive_running=json.loads(archive_running_path.read_text()) if archive_running_path.exists() else {}
+def state_of(container):return archive_running.get(container,'false') if container in archives else running.read_text()
 def configured_image(directory):
     if os.environ.get('APP_IMAGE'):return os.environ['APP_IMAGE']
     values=dict(line.split('=',1) for line in (pathlib.Path(directory)/'.env').read_text().splitlines() if '=' in line)
@@ -46,7 +49,10 @@ elif command=='python3':
         print('[deploy] 모의 정책 기록 정리 실패',file=sys.stderr);sys.exit(1)
     actual=list(args)
     with (root/'guard-invocations.jsonl').open('a') as stream:stream.write(json.dumps(actual)+'\n')
-    result=subprocess.run([os.environ['REAL_PYTHON'],*actual]).returncode
+    if os.environ.get('GUARD_FAKE_CLOCK')=='1' and actual and actual[0].endswith('deployment-schema-guard.py'):
+        shim="import os,pathlib,runpy,sys,time; p=pathlib.Path(os.environ['FIXTURE_ROOT'])/'clock-offset'; real=time.time; time.time=lambda:real()+(float(p.read_text()) if p.exists() else 0); sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name='__main__')"
+        result=subprocess.run([os.environ['REAL_PYTHON'],'-c',shim,*actual]).returncode
+    else:result=subprocess.run([os.environ['REAL_PYTHON'],*actual]).returncode
     if result==0 and 'audit' in args:
         path=pathlib.Path(args[args.index('--audit')+1]);record=json.loads(path.read_text())
         if '--preflight' in args:
@@ -54,12 +60,23 @@ elif command=='python3':
             if os.environ.get('OTHER_PREFLIGHT_RUN')=='1':record['deploymentId']='another-run'
         elif os.environ.get('FRESH_AUDIT_EXPIRED')=='1':record['issuedAt']-=31
         path.write_text(json.dumps(record))
+    if result==0 and ('plan-replacement' in args and os.environ.get('PLAN_TAKES_LONG')=='1' or 'mark' in args and os.environ.get('EXPIRE_BEFORE_START')=='1'):
+        path=pathlib.Path(args[args.index('--audit')+1])
+        if path.exists():
+            record=json.loads(path.read_text());record['issuedAt']-=31;path.write_text(json.dumps(record))
     if result==0 and 'mark' in args and mode=='before-start-signal':os.kill(os.getppid(),signal.SIGTERM)
+    if result==0 and 'plan-replacement' in args and os.environ.get('UNKNOWN_SCOPE_AFTER_PLAN')=='1':(root/'unexpected-scope').write_text('present')
+    if result==0 and 'plan-replacement' in args and mode=='after-plan-before-replacement':os.kill(os.getppid(),signal.SIGTERM)
     sys.exit(result)
 elif command=='docker':
+    aliases={hashlib.sha256(name.encode()).hexdigest():name for name in containers}
+    if args and args[0] in ('inspect','update','stop','start','rm') and args[-1] in aliases:args[-1]=aliases[args[-1]]
+    if args and args[0]=='rename' and args[1] in aliases:args[1]=aliases[args[1]]
     if args and args[0]=='login':sys.stdin.read()
     elif args[:2]==['container','ls']:
-        if (root/'current-id').exists():print((root/'current-id').read_text())
+        ids=([(root/'current-id').read_text()] if (root/'current-id').exists() else [])
+        if '--filter' not in args:ids+=archives
+        print('\n'.join(hashlib.sha256(c.encode()).hexdigest() for c in dict.fromkeys(ids)))
     elif args[:2]==['image','inspect']:
         if '--format' in args:
             fmt=args[args.index('--format')+1];identity=image_id(args[-1]);record=images[identity]
@@ -73,7 +90,13 @@ elif command=='docker':
                 print(labels.get(match.group(1),''))
     elif args and args[0]=='inspect':
         fmt=args[args.index('--format')+1]
-        if 'com.docker.compose.project' in fmt:print(os.environ.get('FORCE_CURRENT_OWNER') or owners.get(args[-1],os.environ.get('CONTAINER_OWNER','app/app')))
+        if args[-1] in archives and 'RestartPolicy' in fmt:
+            if fmt=='{{json .HostConfig.RestartPolicy}}':print(json.dumps({'Name':'no','MaximumRetryCount':0}))
+            elif '.State.Running' in fmt:print(state_of(args[-1])+' no')
+            elif 'MaximumRetryCount' in fmt:print('no 0')
+            else:print('no')
+        elif 'com.docker.compose.project' in fmt:print(os.environ.get('FORCE_CURRENT_OWNER') or owners.get(args[-1],os.environ.get('CONTAINER_OWNER','app/app')))
+        elif fmt=='{{.Name}}':print('/oogachaka-app.previous-fixture' if args[-1] in archives else '/unrelated-app' if args[-1]=='unknown-app' else '/oogachaka-app')
         elif '.Image' in fmt:print(containers.get(args[-1],image_id(os.environ['PREVIOUS_IMAGE'])))
         elif '.Mounts' in fmt:print('' if mode=='before-migration' else 'mounted')
         elif fmt=='{{json .Config.Env}}':print(json.dumps(os.environ.get('CONTAINER_RUNTIME',os.environ.get('PREVIOUS_RUNTIME',os.environ['RUNTIME'])).splitlines()))
@@ -81,34 +104,49 @@ elif command=='docker':
         elif fmt=='{{json .Config.Entrypoint}}':print(json.dumps(['java','-jar','/app/app.jar']))
         elif fmt=='{{json .Config.Cmd}}':print('null')
         elif fmt=='{{.Id}}':print(hashlib.sha256(args[-1].encode()).hexdigest())
-        elif fmt=='{{.Created}}':print(json.loads((root/'created.json').read_text()).get(args[-1],'2020-01-01T00:00:00+00:00'))
+        elif fmt=='{{.Created}}':print(json.loads((root/'created.json').read_text()).get(args[-1],'2020-01-01T00:00:00.000000000Z'))
         elif fmt=='{{json .HostConfig.RestartPolicy}}':print(json.dumps({'Name':policy.read_text(),'MaximumRetryCount':int(retries.read_text())}))
         elif '.Config.WorkingDir' in fmt:print('/app')
         elif 'MaximumRetryCount' in fmt:print(policy.read_text()+' '+retries.read_text())
         elif '.State.Running' in fmt and 'RestartPolicy' in fmt:
-            print(running.read_text()+' '+policy.read_text())
+            print(state_of(args[-1])+' '+('no' if args[-1] in archives else policy.read_text()))
         elif 'RestartPolicy' in fmt:print(policy.read_text())
-        elif '.State.Running' in fmt:print(running.read_text())
+        elif '.State.Running' in fmt:print(state_of(args[-1]))
     elif args and args[0]=='update':
         if os.environ.get('POLICY_CHANGE_IGNORED')!='1':
             value=next(a.split('=',1)[1] for a in args if a.startswith('--restart='))
             if os.environ.get('RESTART_ADJUST_FAIL')=='1' and value!='no' and (root/'starts').exists():sys.exit(1)
             name,_,count=value.partition(':');policy.write_text(name);retries.write_text(count or '0')
-    elif args and args[0]=='stop':running.write_text('false')
+    elif args and args[0]=='stop':
+        if args[-1] in archives:
+            archive_running[args[-1]]='false';archive_running_path.write_text(json.dumps(archive_running))
+            if not (root/'current-id').exists():running.write_text('false')
+        else:running.write_text('false')
     elif args and args[0]=='start':
         if os.environ.get('LEGACY_START_FAIL')=='1':sys.exit(1)
         running.write_text('true')
     elif args and args[0]=='rename':
         current=root/'current-id'
-        if args[-1]=='oogachaka-app':current.write_text(args[1])
-        elif current.exists() and current.read_text()==args[1]:current.unlink()
+        if args[-1]=='oogachaka-app':
+            current.write_text(args[1]);archives=[c for c in archives if c!=args[1]]
+        elif current.exists() and current.read_text()==args[1]:
+            archives.append(args[1]);archive_running[args[1]]=running.read_text();current.unlink()
+        archives_path.write_text(json.dumps(archives));archive_running_path.write_text(json.dumps(archive_running))
     elif args and args[0]=='rm':
         current=root/'current-id'
         if current.exists() and current.read_text()==args[-1]:current.unlink()
+        archives=[c for c in archives if c!=args[-1]];archives_path.write_text(json.dumps(archives))
     elif args and args[0]=='cp' and mode=='before-migration':
         (root/'copy-failed').write_text('true')
         print('fixture copy failure',file=sys.stderr);sys.exit(1)
     elif args and args[0]=='compose':
+        if 'ps' in args:
+            project=args[args.index('-p')+1]
+            ids=([(root/'current-id').read_text()] if (root/'current-id').exists() else [])+archives
+            ids=[c for c in dict.fromkeys(ids) if owners.get(c,os.environ.get('CONTAINER_OWNER','app/app')).split('/')[0]==project]
+            if (root/'starts').exists() and os.environ.get('RESULT_MODE')=='missing':ids=[]
+            if (root/'unexpected-scope').exists() or (root/'starts').exists() and os.environ.get('RESULT_MODE')=='unknown-extra':ids+=['unknown-app']
+            print('\n'.join(hashlib.sha256(c.encode()).hexdigest() for c in ids));sys.exit(0)
         if '--format' in args and args[args.index('--format')+1]=='json':
             directory=pathlib.Path(args[args.index('--project-directory')+1])
             restart=os.environ.get('PREVIOUS_DECLARED_RESTART','unless-stopped') if configured_image(directory)==os.environ['PREVIOUS_IMAGE'] else os.environ.get('TARGET_DECLARED_RESTART','unless-stopped')
@@ -119,6 +157,7 @@ elif command=='docker':
         if 'run' in args:
             if not (root/'volume-data').exists():sys.exit(1)
             if os.environ.get('PROBE_FAILURE')=='1':sys.exit(1)
+            if os.environ.get('AFTER_COPY_TIMELINE_RESIDUE')=='1' and (root/'copy-failed').exists():sys.exit(1)
             state=os.environ['DB_STATE']
             if running.read_text()=='false':state=os.environ.get('AFTER_STOP_DB_STATE',state)
             if (root/'starts').exists():state=os.environ.get('AFTER_BOOT_DB_STATE','partial')
@@ -131,6 +170,9 @@ elif command=='docker':
                 (root/'starts').exists() and os.environ.get('AFTER_BOOT_ACCOUNT_V14')=='1' or
                 (root/'copy-failed').exists() and os.environ.get('AFTER_COPY_FAILURE_ACCOUNT_V14')=='1')
             previous=os.environ.get('APP_IMAGE')==os.environ['PREVIOUS_IMAGE']
+            if previous and os.environ.get('DELAY_PREVIOUS_AUDIT')=='1':
+                clock=root/'clock-offset';clock.write_text(str((float(clock.read_text()) if clock.exists() else 0)+31))
+            if previous and os.environ.get('STOP_RELEASE_AFTER_PREVIOUS')=='1':running.write_text('true')
             timeline_applied=os.environ.get('TIMELINE_APPLIED')=='1' or (root/'starts').exists() and os.environ.get('AFTER_BOOT_TIMELINE_APPLIED')=='1'
             timeline_possible=os.environ.get('PREVIOUS_TIMELINE_RESOURCE' if previous else 'TIMELINE_POSSIBLE')=='1'
             capability=os.environ.get('PREVIOUS_TIMELINE_CAPABILITY' if previous else 'TARGET_TIMELINE_CAPABILITY') or None
@@ -148,15 +190,26 @@ elif command=='docker':
         if 'up' in args:
             path=root/'starts';count=int(path.read_text())+1 if path.exists() else 1;path.write_text(str(count))
             running.write_text('true')
+            previous_current=(root/'current-id').read_text() if (root/'current-id').exists() else None
             if os.environ.get('REUSE_CONTAINER')!='1':
                 generation=root/'container-generation';serial=int(generation.read_text())+1 if generation.exists() else 1;generation.write_text(str(serial))
                 reference=configured_image(args[args.index('--project-directory')+1]);container='new-container-'+str(serial)
                 containers[container]=image_id(reference);containers_path.write_text(json.dumps(containers));(root/'current-id').write_text(container)
                 owners[container]=args[args.index('-p')+1]+'/app';owners_path.write_text(json.dumps(owners))
                 created_path=root/'created.json';created=json.loads(created_path.read_text()) if created_path.exists() else {}
-                created[container]=datetime.datetime.now(datetime.timezone.utc).isoformat();created_path.write_text(json.dumps(created))
+                seconds,nanos=divmod(time.time_ns(),1_000_000_000)
+                created[container]=datetime.datetime.fromtimestamp(seconds,datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')+'.'+str(nanos).zfill(9)+'Z';created_path.write_text(json.dumps(created))
                 value=os.environ.get('PREVIOUS_DECLARED_RESTART','unless-stopped') if reference==os.environ['PREVIOUS_IMAGE'] else os.environ.get('TARGET_DECLARED_RESTART','unless-stopped')
                 name,_,maximum=value.partition(':');policy.write_text(name);retries.write_text(maximum or '0')
+            if os.environ.get('RESULT_MODE')=='missing':
+                if (root/'current-id').exists():(root/'current-id').unlink()
+                running.write_text('false')
+            if os.environ.get('RESULT_MODE')=='known-extra' and previous_current:
+                archives.append(previous_current);archive_running[previous_current]='true'
+                archives_path.write_text(json.dumps(archives));archive_running_path.write_text(json.dumps(archive_running))
+            if os.environ.get('RESULT_MODE')=='renamed-known' and (root/'current-id').exists():
+                old=(root/'current-id').read_text();archives.append(old);archive_running[old]='true';(root/'current-id').unlink()
+                archives_path.write_text(json.dumps(archives));archive_running_path.write_text(json.dumps(archive_running))
             if count==1 and mode not in ('before-migration','success'):
                 if mode in ('INT','TERM'):os.kill(os.getppid(),getattr(signal,'SIG'+mode))
                 sys.exit(1)
@@ -194,6 +247,7 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         for name in env.get('MISSING_PREVIOUS_FILES','').split(','):
             if name:(dest/name).unlink()
         if env.get('HAS_APP','1')=='1':(root/'current-id').write_text('app-container')
+        else:(root/'running').write_text('false')
         if env.get('VOLUME_EXISTS','1')=='1':(root/'volume-data').write_text('existing-image-bytes')
         (root/'policy').write_text(env.get('ORIGINAL_POLICY','unless-stopped'))
         (root/'retries').write_text(env.get('ORIGINAL_RETRIES','0'))
@@ -318,7 +372,7 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
 
     # 정지 실패본이어도 관리 주체·교체 계획·DB·자신의 정책 출처를 입증하지 못하면 아무 앱도 조작하지 않는다.
     def test_stopped_forward_requires_recorded_replacement_before_mutation(self):
-        for mismatch in ['owner','container','image','database','plan-time','policy','missing-record']:
+        for mismatch in ['owner','container','image','database','confirmation-time','policy','missing-record','missing-current-evidence']:
             with self.subTest(mismatch=mismatch):
                 root,env=self.fixture(HAS_APP='0',MISSING_PREVIOUS_FILES='docker-compose.yml,.env,.env.runtime',
                     AFTER_BOOT_DB_STATE='complete')
@@ -330,10 +384,11 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
                 saved=json.loads(journal.read_text())
                 if mismatch=='owner':env['FORCE_CURRENT_OWNER']='unrelated/app'
                 elif mismatch=='container':saved['containerId']='unrelated-container'
-                elif mismatch=='image':saved['replacement']['imageId']='sha256:'+'f'*64
+                elif mismatch=='image':saved['currentReplacement']['imageId']='sha256:'+'f'*64
                 elif mismatch=='database':saved['databaseFingerprint']='f'*64
-                elif mismatch=='plan-time':saved['replacement']['plannedAtNanos']=10**30
-                elif mismatch=='policy':saved['replacement']['policy']={'Name':'on-failure','MaximumRetryCount':7}
+                elif mismatch=='confirmation-time':saved['currentReplacement']['confirmedAtNanos']=10**30
+                elif mismatch=='policy':saved['currentReplacement']['policy']={'Name':'on-failure','MaximumRetryCount':7}
+                elif mismatch=='missing-current-evidence':saved.pop('currentReplacement')
                 if mismatch=='missing-record':journal.unlink()
                 else:journal.write_text(json.dumps(saved))
                 result,calls,starts=self.next_attempt(root,env,DB_STATE='complete',FAILURE_MODE='success',
@@ -373,6 +428,54 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         self.assertEqual((root/'running').read_text(),'false')
         self.assertIsNone(json.loads((root/'app/.mission-restart-policy.json').read_text())['restoreSource'])
 
+    # 설정만 남은 재설치가 재사용으로 다시 실패해도 현재 근거·원래 정책을 잃지 않고 고친 이미지로 전진한다.
+    def test_settings_only_reinstall_reuse_failure_preserves_current_evidence(self):
+        root,env=self.fixture(HAS_APP='0',AFTER_BOOT_DB_STATE='complete',TARGET_DECLARED_RESTART='on-failure:7')
+        first,_,_=self.deploy(root,env);self.assertNotEqual(first.returncode,0)
+        journal=root/'app/.mission-restart-policy.json'
+        first_record=json.loads(journal.read_text());evidence=first_record['currentReplacement']
+        self.assertTrue((root/'app/docker-compose.yml').exists());self.assertTrue((root/'app/.env.runtime').exists())
+        self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+        second,_,starts=self.next_attempt(root,env,DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',REUSE_CONTAINER='1',
+            TARGET_DECLARED_RESTART='on-failure:7')
+        self.assertNotEqual(second.returncode,0);self.assertEqual(len(starts),1)
+        second_record=json.loads(journal.read_text())
+        self.assertEqual(second_record['currentReplacement'],evidence)
+        self.assertEqual(second_record['originalPolicy'],{'Name':'on-failure','MaximumRetryCount':7})
+        self.assertIsNone(second_record['restoreSource']);self.assertEqual(hashlib.sha256((root/'current-id').read_text().encode()).hexdigest(),evidence['containerId'])
+        self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+        fixed=REPOSITORY+'@sha256:'+'c'*64
+        third,_,starts=self.next_attempt(root,env,FAILURE_MODE='success',REUSE_CONTAINER='0',TARGET_IMAGE=fixed,TARGET_DECLARED_RESTART='on-failure:3')
+        self.assertEqual(third.returncode,0);self.assertEqual(len(starts),1)
+        self.assertEqual((root/'running').read_text(),'true')
+        self.assertEqual((root/'policy').read_text(),'on-failure');self.assertEqual((root/'retries').read_text(),'3')
+        images=json.loads((root/'container-images.json').read_text())
+        self.assertEqual(images[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(fixed.encode()).hexdigest())
+        self.assertFalse(journal.exists());self.assertTrue((root/'app/.mission-schema-state.json').exists())
+
+    # 계획 뒤 교체 전 중단은 다음 이미지의 계획으로 현재 근거와 정책을 덮지 않는다.
+    def test_plan_interruption_preserves_confirmed_current_container(self):
+        root,env=self.fixture(HAS_APP='0',AFTER_BOOT_DB_STATE='complete',TARGET_DECLARED_RESTART='on-failure:7')
+        first,_,_=self.deploy(root,env);self.assertNotEqual(first.returncode,0)
+        journal=root/'app/.mission-restart-policy.json';evidence=json.loads(journal.read_text())['currentReplacement']
+        planned=REPOSITORY+'@sha256:'+'c'*64
+        second,_,starts=self.next_attempt(root,env,DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',
+            FAILURE_MODE='after-plan-before-replacement',TARGET_IMAGE=planned,TARGET_DECLARED_RESTART='on-failure:3')
+        self.assertNotEqual(second.returncode,0);self.assertEqual(starts,[])
+        saved=json.loads(journal.read_text());self.assertEqual(saved['currentReplacement'],evidence)
+        self.assertNotEqual(saved['replacement']['imageId'],evidence['imageId'])
+        self.assertEqual(saved['originalPolicy'],{'Name':'on-failure','MaximumRetryCount':7})
+        self.assertIsNone(saved['restoreSource']);self.assertEqual(hashlib.sha256((root/'current-id').read_text().encode()).hexdigest(),evidence['containerId'])
+        self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+        fixed=REPOSITORY+'@sha256:'+'d'*64
+        third,_,starts=self.next_attempt(root,env,FAILURE_MODE='success',TARGET_IMAGE=fixed)
+        self.assertEqual(third.returncode,0);self.assertEqual(len(starts),1)
+        self.assertEqual((root/'running').read_text(),'true')
+        self.assertEqual((root/'policy').read_text(),'on-failure');self.assertEqual((root/'retries').read_text(),'3')
+        images=json.loads((root/'container-images.json').read_text())
+        self.assertEqual(images[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(fixed.encode()).hexdigest())
+        self.assertFalse(journal.exists());self.assertTrue((root/'app/.mission-schema-state.json').exists())
+
     # 허용된 복귀 앱의 정상 확인 뒤 정책 보정·기록 정리만 실패해도 정상 앱을 다시 멈추지 않는다.
     def test_healthy_rollback_survives_policy_or_journal_failure(self):
         for option in ['RESTART_ADJUST_FAIL','FINISH_RESTART_FAIL']:
@@ -388,6 +491,75 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
                 self.assertTrue(any((root/'app').glob('.deploy.*/previous')))
                 self.assertTrue((root/'app/.mission-restart-policy.json').exists())
                 self.assertIn('수동',result.stderr)
+
+    # 오래 걸린 계획 작성은 최종 감사 전이며 표식 후 감사가 만료되면 실제 기동을 막는다.
+    def test_final_start_check_runs_after_plan_and_rejects_expired_audit(self):
+        for expired in [False,True]:
+            with self.subTest(expired=expired):
+                root,env=self.fixture(HAS_APP='0',FAILURE_MODE='success',AFTER_BOOT_DB_STATE='complete',
+                    PLAN_TAKES_LONG='1',EXPIRE_BEFORE_START='1' if expired else '0')
+                result,calls,starts=self.deploy(root,env)
+                self.assertEqual(result.returncode==0,not expired)
+                self.assertEqual(len(starts),0 if expired else 1)
+                commands=[a for c,a in calls if c=='python3' and a and a[0].endswith('deployment-schema-guard.py')]
+                plan=next(i for i,a in enumerate(commands) if 'plan-replacement' in a)
+                audit=next(i for i,a in enumerate(commands) if 'audit' in a and '--preflight' not in a)
+                check=next(i for i,a in enumerate(commands) if 'confirm-start' in a)
+                self.assertLess(plan,audit);self.assertLess(audit,check)
+                if expired:self.assertFalse((root/'current-id').exists())
+                else:
+                    created=json.loads((root/'created.json').read_text())[(root/'current-id').read_text()]
+                    self.assertRegex(created,r'\.\d{9}Z$')
+
+    # 계획 이후 선택 범위에 출처 불명의 앱이 추가되면 실제 기동과 무관한 앱 조작 전에 중단한다.
+    def test_unknown_compose_selection_before_start_is_unchanged(self):
+        root,env=self.fixture(HAS_APP='0',FAILURE_MODE='success',AFTER_BOOT_DB_STATE='complete',UNKNOWN_SCOPE_AFTER_PLAN='1')
+        result,calls,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+        unknown=hashlib.sha256(b'unknown-app').hexdigest()
+        self.assertFalse(any(c=='docker' and a and a[0] in ('stop','update','rm','start') and unknown in a for c,a in calls))
+        self.assertTrue(any((root/'app').glob('.deploy.*/previous')))
+
+    # 복귀 이미지 검사 중 31초가 지나거나 정지가 풀리면 두 감사가 있어도 이전 앱을 기동하지 않는다.
+    def test_rollback_rechecks_both_audit_starts_and_quiescence(self):
+        for option in ['DELAY_PREVIOUS_AUDIT','STOP_RELEASE_AFTER_PREVIOUS']:
+            with self.subTest(option=option):
+                root,env=self.fixture(DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',ACCOUNT_V14='1',
+                    PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',
+                    TIMELINE_POSSIBLE='1',AFTER_BOOT_TIMELINE_APPLIED='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1',
+                    PREVIOUS_TIMELINE_CAPABILITY='mission-text-timeline-v1',PREVIOUS_TIMELINE_RESOURCE='1',
+                    GUARD_FAKE_CLOCK='1',**{option:'1'})
+                result,_,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
+                self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+                probes=[json.loads(line) for line in (root/'probe-observations.jsonl').read_text().splitlines()]
+                self.assertTrue(any(probe['image']==env['PREVIOUS_IMAGE'] for probe in probes))
+
+    # 앱 선택 결과가 비거나 무관한 추가 컨테이너가 있으면 성공 처리하지 않고 무관한 앱을 조작하지 않는다.
+    def test_unproven_compose_result_is_rejected_without_touching_unknown_app(self):
+        for mode in ['missing','unknown-extra']:
+            with self.subTest(mode=mode):
+                root,env=self.fixture(HAS_APP='0',FAILURE_MODE='success',AFTER_BOOT_DB_STATE='complete',RESULT_MODE=mode)
+                result,calls,_=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0)
+                self.assertFalse(any(c=='docker' and a and a[0] in ('stop','update','rm') and any(v in a for v in ['unknown-app',hashlib.sha256(b'unknown-app').hexdigest()]) for c,a in calls))
+                self.assertTrue(any((root/'app').glob('.deploy.*/previous')))
+
+    # 이름이 바뀌거나 중복 기동한 과거 실패본도 이 실행의 확인된 ID·이미지·설정에 한해서만 중지한다.
+    def test_known_archived_or_duplicate_failed_app_is_stopped_by_proven_identity(self):
+        for mode in ['renamed-known','known-extra']:
+            with self.subTest(mode=mode):
+                root,env=self.fixture(HAS_APP='0',AFTER_BOOT_DB_STATE='complete')
+                first,_,_=self.deploy(root,env);self.assertNotEqual(first.returncode,0)
+                old=(root/'current-id').read_text()
+                options={'DB_STATE':'complete','AFTER_BOOT_DB_STATE':'complete','FAILURE_MODE':'success','RESULT_MODE':mode}
+                if mode=='renamed-known':options['REUSE_CONTAINER']='1'
+                else:options['TARGET_IMAGE']=REPOSITORY+'@sha256:'+'c'*64
+                result,calls,_=self.next_attempt(root,env,**options)
+                self.assertNotEqual(result.returncode,0)
+                self.assertTrue(any(c=='docker' and a and a[0]=='stop' and a[-1]==hashlib.sha256(old.encode()).hexdigest() for c,a in calls))
+                self.assertEqual(json.loads((root/'archived-running.json').read_text()).get(old),'false')
+                self.assertTrue(any((root/'app').glob('.deploy.*/previous')))
 
     # 이미지 식별·호환과 미상 표식은 기존 앱을 멈추기 전에 거절한다.
     def test_precheck_rejects_before_stopping_existing_app(self):
@@ -680,23 +852,74 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
                     probes=[a for c,a in calls if c=='docker' and a and a[0]=='compose' and 'run' in a]
                     self.assertTrue(any(a[a.index('--project-directory')+1]==str(root/'app') for a in probes))
 
-    # 적용 가능 표식 후 아직 미완료인 첫 전환 실패는 기능이 있는 이전 이미지라도 자동 복귀하지 않는다.
+    # 적용 가능 표식 후 미완료는 정지시키고 표식·쓰기 전 사진 복사 실패만 기존 호환 앱으로 복귀한다.
     def test_pending_timeline_failure_keeps_apps_stopped(self):
         root,env=self.fixture(DB_STATE='complete',AFTER_BOOT_DB_STATE='complete',ACCOUNT_V14='1',
             PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',
             TIMELINE_POSSIBLE='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1',
-            PREVIOUS_TIMELINE_RESOURCE='1',PREVIOUS_TIMELINE_CAPABILITY='mission-text-timeline-v1')
+            PREVIOUS_TIMELINE_RESOURCE='1',PREVIOUS_TIMELINE_CAPABILITY='mission-text-timeline-v1',
+            ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7')
         result,_,starts=self.deploy(root,env)
         self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
-        self.assertFalse((root/'running').read_text()=='true')
+        self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
         self.assertTrue(json.loads((root/'app/.mission-schema-state.json').read_text())['timelineBoundary'])
-        # 새 표식 이전의 쓰기 불가 실패는 V14의 기존 안전한 복귀를 유지한다.
+        images=json.loads((root/'container-images.json').read_text())
+        self.assertEqual(images[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(IMAGE.encode()).hexdigest())
+        # 표식 전·쓰기 전임이 확인된 기존 복귀의 기대는 줄이지 않는다.
         root,env=self.fixture(DB_STATE='complete',FAILURE_MODE='before-migration',ACCOUNT_V14='1',
             PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',
-            TIMELINE_POSSIBLE='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1')
+            TIMELINE_POSSIBLE='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1',
+            ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7',PREVIOUS_DECLARED_RESTART='on-failure:7')
         result,_,starts=self.deploy(root,env)
         self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
         self.assertEqual((root/'running').read_text(),'true')
+        self.assertEqual((root/'policy').read_text(),'on-failure');self.assertEqual((root/'retries').read_text(),'7')
+        self.assertFalse((root/'app/.mission-schema-state.json').exists())
+        images=json.loads((root/'container-images.json').read_text())
+        self.assertEqual(images[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(env['PREVIOUS_IMAGE'].encode()).hexdigest())
+
+    # V13 이전 DB의 무표식·쓰기 전 실패도 V15 대기 가능성만으로 원래 안전한 복귀를 차단하지 않는다.
+    def test_pre_policy_pending_timeline_copy_failure_keeps_safe_rollback(self):
+        root,env=self.fixture(DB_STATE='pre-v13',FAILURE_MODE='before-migration',TIMELINE_POSSIBLE='1',
+            ACCOUNT_POSSIBLE='1',TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',
+            TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1',ORIGINAL_POLICY='on-failure',ORIGINAL_RETRIES='7',
+            PREVIOUS_DECLARED_RESTART='on-failure:7')
+        result,_,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
+        self.assertEqual((root/'running').read_text(),'true')
+        self.assertEqual((root/'policy').read_text(),'on-failure');self.assertEqual((root/'retries').read_text(),'7')
+        self.assertFalse((root/'app/.mission-schema-state.json').exists())
+        images=json.loads((root/'container-images.json').read_text())
+        self.assertEqual(images[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(env['PREVIOUS_IMAGE'].encode()).hexdigest())
+
+    # 사진 복사 실패 뒤 잔여 객체·DB 변경·호환 불명으로 판단되면 표식 전이어도 이전 앱을 기동하지 않는다.
+    def test_pre_marker_timeline_rollback_rejects_residue_or_unknown_origin(self):
+        cases=[{'AFTER_COPY_TIMELINE_RESIDUE':'1'}, {'AFTER_STOP_TARGET_CHANGED':'1'},
+               {'PREVIOUS_CAPABILITY':''}, {'PREVIOUS_ACCOUNT_CAPABILITY':''}]
+        for change in cases:
+            with self.subTest(change=change):
+                options=dict(DB_STATE='complete',FAILURE_MODE='before-migration',ACCOUNT_V14='1',
+                    PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',
+                    PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',TIMELINE_POSSIBLE='1',
+                    TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1')
+                options.update(change);root,env=self.fixture(**options)
+                result,_,starts=self.deploy(root,env)
+                self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
+                self.assertEqual((root/'running').read_text(),'false');self.assertEqual((root/'policy').read_text(),'no')
+                self.assertEqual((root/'current-id').read_text(),'app-container')
+
+    # 이전 실행의 V15 표식은 현재 실행의 쓰기 전 증거로 치환하거나 삭제하지 않는다.
+    def test_old_timeline_marker_blocks_pre_marker_rollback(self):
+        root,env=self.fixture(DB_STATE='complete',FAILURE_MODE='before-migration',ACCOUNT_V14='1',
+            PREVIOUS_CAPABILITY=CAPABILITY,TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',PREVIOUS_ACCOUNT_CAPABILITY='withdrawal-v1',
+            TIMELINE_POSSIBLE='1',TARGET_TIMELINE_CAPABILITY='mission-text-timeline-v1')
+        url='jdbc:mysql://db.invalid/example';fingerprint=hashlib.sha256('\0'.join([url,'fixture',url,'fixture']).encode()).hexdigest()
+        marker={'format':2,'epoch':CAPABILITY,'phase':'attempted','databaseFingerprint':'c'*64,
+            'configurationFingerprint':fingerprint,'accountBoundary':True,'timelineBoundary':True,'deploymentId':'previous-deployment'}
+        state=root/'app/.mission-schema-state.json';state.write_text(json.dumps(marker));state.chmod(0o600)
+        before=state.read_bytes();result,calls,starts=self.deploy(root,env)
+        self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[]);self.assertEqual(state.read_bytes(),before)
+        self.assertFalse(any(c=='docker' and a and a[0] in ('stop','update','start') for c,a in calls))
 
 
 class DeploymentCreationTimestampTest(unittest.TestCase):
