@@ -24,13 +24,15 @@ public interface FamilyControllerDocs {
 
     @Operation(summary = "내 가족 자녀 프로필 부분 변경",
         description = """
-            GET /api/v1/families/me의 members에서 familyRole=CHILD인 userId를 선택하고 PATCH /api/v1/families/me/children/{id}를 호출한 뒤 가족을 다시 조회한다. id는 구성원 PK가 아닌 자녀 사용자 ID다.
+            GET /api/v1/families/me의 members에서 familyRole=CHILD인 userId를 선택하고 PATCH /api/v1/families/me/children/{id}를 호출한 뒤 가족을 다시 조회한다. id는 구성원 PK가 아닌 자녀 사용자 ID다. application/json과 multipart/form-data 중 변경 방식에 맞는 Content-Type을 사용한다.
             Bearer 인증 필수. 현재 같은 가족의 이용 가능한 부모만 가능하다. 자녀 계정의 요청, 다른 가족의 자녀·부모 계정·이용 중지된 자녀를 대상으로 한 요청은 403 FORBIDDEN, 가족 미소속은 404 FAMILY_NOT_FOUND, 이용 중지된 요청자는 401 AUTH_TOKEN_INVALID다.
-            JSON 본문은 필수이고 nickname(최대 30 UTF-16 단위, 이모지는 2단위), profileImageUrl(최대 2048 UTF-16 단위)은 각각 선택이다. 생략한 필드는 유지한다. nickname의 명시한 null·전각 공백 등 유니코드 공란, 사진의 명시한 null·빈 문자열·공란은 400 INVALID_REQUEST이며 사진 삭제로 처리하지 않는다. {}는 변경 없는 성공이다.
-            예: {"nickname":"새 차카"}는 사진 유지, {"profileImageUrl":"https://example.com/child.png"}는 닉네임 유지, 두 필드를 보내면 함께 변경한다. 보호 이미지 /api/v1/images/{id} URL 직접 지정은 400이다. 사진 파일은 별도 multipart 호출을 사용한다.
-            자녀 사용자 ID·연결 상태·형제·역할·가족 소속·잔액·미션·기록·보상·경험치는 바꾸지 않는다. 자격 조회를 통과했더라도 가족 종료가 먼저 커밋되면 최신 요청자 자격을 확인해 401 AUTH_TOKEN_INVALID로 차단한다. 탈퇴와 프로필 변경은 가족 잠금으로 순서대로 처리하고 실패하면 닉네임·사진 모두 이전 값으로 보존한다. 사진 삭제·초기화와 자녀 계정 삭제는 지원하지 않는다.
-            200 SUCCESS의 data는 userId·nickname·profileImageUrl·familyRole=CHILD다. 400 입력 오류, 401 인증 오류, 403 권한/대상 오류, 404 가족 미소속, 500 저장 실패다.
-            응답 유실·실패 뒤 GET /api/v1/families/me로 현재 값을 재조회한다. 원하는 값이 아니면 바꿀 필드만 다시 보낸다. 서로 다른 필드의 동시 변경은 두 값이 모두 남고 같은 필드는 마지막으로 잠금을 얻은 요청이 반영된다. 이전 전체 프로필을 다시 보내면 다른 변경을 덮을 수 있으므로 선택 필드만 보낸다.
+            application/json 본문은 필수이고 nickname(최대 30 UTF-16 단위, 이모지는 2단위), profileImageUrl(최대 2048 UTF-16 단위)은 각각 선택이다. 생략한 필드는 유지한다. 두 필드의 명시한 null·빈 문자열·전각 공백 등 유니코드 공란은 400 INVALID_REQUEST이며 사진 삭제로 처리하지 않는다. {}는 자격 확인 후 두 값을 유지하는 변경 없는 성공이다.
+            JSON 예: {"nickname":"새 차카"}는 사진 유지, {"profileImageUrl":"https://example.com/child.png"}는 닉네임 유지, 두 필드를 보내면 함께 변경한다. 서버가 발급한 상대 보호 이미지 주소 /api/v1/images/{id}를 profileImageUrl에 직접 지정하면 기존 주소여도 400이다. 현재 사진을 유지하려면 해당 필드를 생략하며, 사진 파일을 바꾸려면 multipart 호출을 사용한다.
+            multipart/form-data는 request(application/json)와 file 파트가 모두 필수다. request.nickname은 선택이며 생략 시 유지하고 명시한 null·빈 문자열·공란은 400이다. file은 PNG/JPEG, 1~5242880바이트, 가로·세로 각 4096 이하이며 실제 이미지 본문도 검증한다. request.profileImageUrl은 생략한다. 파일과 URL 동시 지정 또는 URL의 null·빈 문자열·공란은 400이다.
+            사진 예: request={"nickname":"새 차카"}, file=child.png는 두 값을 함께 변경한다. request={}, file=child.png는 사진만 변경한다. 파일을 보내지 않는 부분 변경은 JSON으로 호출한다. 기존 파일 사진과 외부 URL을 모두 지원하고 미연결된 이전 파일 정리는 기존 프로필 교체 정책을 따른다. 저장·연결 실패 시 새 사진과 닉네임은 함께 취소되고 이전 값은 유지한다.
+            자녀 사용자 ID·연결 상태·형제·역할·가족 소속·잔액·미션·기록·보상·경험치는 바꾸지 않는다. 자격 조회를 통과했더라도 가족 종료가 먼저 커밋되면 최신 요청자 자격을 확인해 401 AUTH_TOKEN_INVALID로 차단한다. 탈퇴와 프로필 변경은 가족 잠금으로 순서대로 처리하고 실패하면 닉네임·사진 모두 이전 값으로 보존한다. 반환 프로필의 /api/v1/images/{id} 사진은 Bearer 인증으로 읽는다. 사진 삭제·초기화와 자녀 계정 삭제는 지원하지 않는다.
+            200 SUCCESS의 data는 userId·nickname·profileImageUrl·familyRole=CHILD다. 400 입력 오류, 401 인증 오류, 403 권한/대상 오류, 404 가족 미소속, 500 저장 실패다. 사진 크기 초과는 413이다. file의 Content-Type 미지원(예: image/gif) 또는 request 파트 Content-Type 누락·미지원은 415이고, 지원하는 image/png·image/jpeg라도 손상된 본문 또는 실제 형식 불일치는 400이다.
+            응답 유실·실패 뒤 GET /api/v1/families/me로 현재 값을 재조회한다. 원하는 값이 아니면 바꿀 필드/파일만 다시 보낸다. 서로 다른 필드의 동시 변경은 두 값이 모두 남고 같은 필드는 마지막으로 잠금을 얻은 요청이 반영된다. 이전 전체 프로필을 다시 보내면 다른 변경을 덮을 수 있으므로 선택 필드만 보낸다.
             """,
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     @ApiResponses({
@@ -52,11 +54,15 @@ public interface FamilyControllerDocs {
 
     @Operation(summary = "내 가족 자녀 사진 파일과 닉네임 변경",
         description = """
-            GET /api/v1/families/me에서 자녀 userId를 확인한 뒤 같은 PATCH /api/v1/families/me/children/{id}를 multipart/form-data로 호출한다. 현재 같은 가족의 이용 가능한 부모와 Bearer 인증이 필수다.
-            request는 필수 application/json 파트다. nickname은 선택으로 생략 시 유지하고 null·공란은 400이다. file은 필수 PNG/JPEG, 1~5242880바이트, 가로·세로 각 4096 이하이며 실제 이미지 본문도 검증한다. request.profileImageUrl은 생략한다. URL과 파일 동시 지정, URL의 null·빈 문자열도 400이다.
-            예: request={"nickname":"새 차카"}, file=child.png는 두 값을 함께 변경한다. request={}, file=child.png는 사진만 변경한다. 기존 파일 사진과 외부 URL을 모두 지원하고 미연결된 이전 파일 정리는 기존 프로필 교체 정책을 따른다. 저장·연결 실패 시 새 사진과 닉네임은 함께 취소되고 이전 값은 유지한다.
-            사용자 ID·형제·역할·잔액·보상·경험치·기록은 변경하지 않는다. 반환 프로필의 /api/v1/images/{id} 사진은 Bearer 인증으로 읽는다. 사진 초기화·자녀 삭제는 제공하지 않는다.
-            성공·재시도·동시 부분 변경은 JSON 호출과 같다. 실패 또는 응답 유실 뒤 GET /api/v1/families/me로 값을 재조회한 다음 필요한 필드/파일만 다시 보낸다. 미소속 404, 권한/대상 403, 인증 401, 입력 400, 크기 413, 저장 실패 500이다. file의 Content-Type 미지원(예: image/gif) 또는 request 파트 Content-Type 누락·미지원은 415이고, 지원하는 image/png·image/jpeg라도 손상된 본문 또는 실제 형식 불일치는 400이다.
+            GET /api/v1/families/me의 members에서 familyRole=CHILD인 userId를 선택하고 PATCH /api/v1/families/me/children/{id}를 호출한 뒤 가족을 다시 조회한다. id는 구성원 PK가 아닌 자녀 사용자 ID다. application/json과 multipart/form-data 중 변경 방식에 맞는 Content-Type을 사용한다.
+            Bearer 인증 필수. 현재 같은 가족의 이용 가능한 부모만 가능하다. 자녀 계정의 요청, 다른 가족의 자녀·부모 계정·이용 중지된 자녀를 대상으로 한 요청은 403 FORBIDDEN, 가족 미소속은 404 FAMILY_NOT_FOUND, 이용 중지된 요청자는 401 AUTH_TOKEN_INVALID다.
+            application/json 본문은 필수이고 nickname(최대 30 UTF-16 단위, 이모지는 2단위), profileImageUrl(최대 2048 UTF-16 단위)은 각각 선택이다. 생략한 필드는 유지한다. 두 필드의 명시한 null·빈 문자열·전각 공백 등 유니코드 공란은 400 INVALID_REQUEST이며 사진 삭제로 처리하지 않는다. {}는 자격 확인 후 두 값을 유지하는 변경 없는 성공이다.
+            JSON 예: {"nickname":"새 차카"}는 사진 유지, {"profileImageUrl":"https://example.com/child.png"}는 닉네임 유지, 두 필드를 보내면 함께 변경한다. 서버가 발급한 상대 보호 이미지 주소 /api/v1/images/{id}를 profileImageUrl에 직접 지정하면 기존 주소여도 400이다. 현재 사진을 유지하려면 해당 필드를 생략하며, 사진 파일을 바꾸려면 multipart 호출을 사용한다.
+            multipart/form-data는 request(application/json)와 file 파트가 모두 필수다. request.nickname은 선택이며 생략 시 유지하고 명시한 null·빈 문자열·공란은 400이다. file은 PNG/JPEG, 1~5242880바이트, 가로·세로 각 4096 이하이며 실제 이미지 본문도 검증한다. request.profileImageUrl은 생략한다. 파일과 URL 동시 지정 또는 URL의 null·빈 문자열·공란은 400이다.
+            사진 예: request={"nickname":"새 차카"}, file=child.png는 두 값을 함께 변경한다. request={}, file=child.png는 사진만 변경한다. 파일을 보내지 않는 부분 변경은 JSON으로 호출한다. 기존 파일 사진과 외부 URL을 모두 지원하고 미연결된 이전 파일 정리는 기존 프로필 교체 정책을 따른다. 저장·연결 실패 시 새 사진과 닉네임은 함께 취소되고 이전 값은 유지한다.
+            자녀 사용자 ID·연결 상태·형제·역할·가족 소속·잔액·미션·기록·보상·경험치는 바꾸지 않는다. 자격 조회를 통과했더라도 가족 종료가 먼저 커밋되면 최신 요청자 자격을 확인해 401 AUTH_TOKEN_INVALID로 차단한다. 탈퇴와 프로필 변경은 가족 잠금으로 순서대로 처리하고 실패하면 닉네임·사진 모두 이전 값으로 보존한다. 반환 프로필의 /api/v1/images/{id} 사진은 Bearer 인증으로 읽는다. 사진 삭제·초기화와 자녀 계정 삭제는 지원하지 않는다.
+            200 SUCCESS의 data는 userId·nickname·profileImageUrl·familyRole=CHILD다. 400 입력 오류, 401 인증 오류, 403 권한/대상 오류, 404 가족 미소속, 500 저장 실패다. 사진 크기 초과는 413이다. file의 Content-Type 미지원(예: image/gif) 또는 request 파트 Content-Type 누락·미지원은 415이고, 지원하는 image/png·image/jpeg라도 손상된 본문 또는 실제 형식 불일치는 400이다.
+            응답 유실·실패 뒤 GET /api/v1/families/me로 현재 값을 재조회한다. 원하는 값이 아니면 바꿀 필드/파일만 다시 보낸다. 서로 다른 필드의 동시 변경은 두 값이 모두 남고 같은 필드는 마지막으로 잠금을 얻은 요청이 반영된다. 이전 전체 프로필을 다시 보내면 다른 변경을 덮을 수 있으므로 선택 필드만 보낸다.
             """,
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
     @ApiResponses({
