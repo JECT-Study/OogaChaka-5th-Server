@@ -18,8 +18,9 @@ import org.flywaydb.core.api.MigrationVersion;
 /** 승인한 선택적 이관만 허용하며 일반 기동에서는 한정된 구조·최근 데이터만 읽는다. */
 final class MissionTimelineSchemaInspection {
     private static final String SCRIPT = "V15__add_mission_text_timeline.sql";
-    private static final String SHA256 = "310d430b780bae8bef624b4f92cdd8244858713dd3542622076d75b52a289273";
-    private static final int CHECKSUM = -1780045290;
+    private static final String SHA256 = "02ad836608c6c6c5671bbb7b9ec9152f4291e94bf5e469458eaf1dbc097b4710";
+    // 승인된 빈 DB 원본의 계산 체크섬이다. 실제 DB 성공 기록은 별도 결합 검증 대상이다.
+    private static final int CHECKSUM = 512318458;
     private static final String TABLES = "('mission_timeline_counter','mission_timeline_item')";
     record State(boolean applied, boolean possible, boolean accountPossible, boolean absenceProven) {
         String status() { return applied ? "complete" : possible ? "pending" : "absent"; }
@@ -48,8 +49,8 @@ final class MissionTimelineSchemaInspection {
                 predecessorChecksum = migration.getChecksum();
             }
             if (version.compareTo(MigrationVersion.fromVersion("15")) == 0) {
-                if (possible || !resource || !SCRIPT.equals(migration.getScript())
-                    || !Objects.equals(CHECKSUM, migration.getChecksum())) throw invalid();
+                if (possible || !resource) throw invalid();
+                validateResolvedMigration(migration.getScript(), migration.getChecksum());
                 possible = true;
             }
         }
@@ -65,6 +66,7 @@ final class MissionTimelineSchemaInspection {
         var current = applied.get("15");
         if (current == null) {
             if (tables) throw invalid();
+            if (possible) verifyFreshInstall(connection);
             return new State(false, possible, account, visible);
         }
         var v13 = applied.get("13");
@@ -75,6 +77,18 @@ final class MissionTimelineSchemaInspection {
         verifyStructure(connection);
         verifyRecentSnapshot(connection);
         return new State(true, true, account, false);
+    }
+
+    static void validateResolvedMigration(String script, Integer checksum) {
+        if (!SCRIPT.equals(script) || !Objects.equals(CHECKSUM, checksum)) throw invalid();
+    }
+
+    /** 과거 행을 채우지 않는 원본이므로 최초 적용 전 미션과 이력이 비어 있어야 한다. */
+    static void verifyFreshInstall(Connection connection) throws Exception {
+        for (String table : List.of("mission", "mission_hist")) {
+            if (exists(connection, "SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='"
+                + table + "' LIMIT 1") && exists(connection, "SELECT 1 FROM " + table + " LIMIT 1")) throw invalid();
+        }
     }
 
     static void validateCapabilityPair(boolean resource, boolean resolved, String capability, Integer predecessorChecksum) {
