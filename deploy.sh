@@ -334,6 +334,11 @@ stop_schema_incompatible_apps() {
         fi
         quiesce_schema_container "$container" || result=1
     done
+    if [ "$result" = 0 ]; then
+        python3 "$SCHEMA_GUARD" check-stopped --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
+            --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" \
+            --deployment-id "$DEPLOYMENT_ID" || result=1
+    fi
     return "$result"
 }
 
@@ -377,7 +382,7 @@ record_restart_container() {
     local role="$1" current runtime="$STAGE/.env.runtime"
     current="$(find_app_container)" || return 1
     [ -n "$current" ] || return 0
-    if [ "$role" = target ]; then
+    if [ "$role" = target ] && [ "$current" != "$LEGACY_CONTAINER" ]; then
         local selected
         selected="$(docker compose -p "$APP_PROJECT" --project-directory "$DEST" ps --all --quiet app)" || return 1
         printf '%s\n' "$selected" | grep -Fx -- "$current" >/dev/null || return 1
@@ -453,12 +458,19 @@ confirm_deployment_result() {
 }
 
 confirm_target_start() {
-    local container recorded
+    local container recorded stopped_count=0
     local -a stopped=()
+    local -a options=(--state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" --runtime "$STAGE/.env.runtime"
+                      --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID"
+                      --project-dir "$DEST" --project "$APP_PROJECT")
     recorded="$(recorded_managed_ids)" || return 1
-    for container in $recorded; do stopped+=(--stopped-container "$container"); done
-    python3 "$SCHEMA_GUARD" confirm-start --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
-        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID" --project-dir "$DEST" --project "$APP_PROJECT" "${stopped[@]}"
+    for container in $recorded; do
+        stopped+=(--stopped-container "$container")
+        stopped_count=$((stopped_count + 1))
+    done
+    if [ "$stopped_count" -gt 0 ]; then options+=("${stopped[@]}"); fi
+    python3 "$SCHEMA_GUARD" confirm-start "${options[@]}"
+
 }
 
 audit_schema_database() {
@@ -485,7 +497,7 @@ prepare_rollback_source() {
 }
 
 rollback_schema_is_compatible() {
-    local previous_image current
+    local previous_image current stopped_count=0
     local -a stopped=()
     prepare_rollback_source || return 1
     if [ -n "$LEGACY_CONTAINER" ]; then
@@ -496,8 +508,14 @@ rollback_schema_is_compatible() {
     stop_schema_incompatible_apps || return 1
     local recorded container
     recorded="$(recorded_managed_ids)" || return 1
-    for container in $recorded; do stopped+=(--stopped-container "$container"); done
-    [ "${#stopped[@]}" -gt 0 ] || return 1
+    for container in $recorded; do
+        stopped+=(--stopped-container "$container")
+        stopped_count=$((stopped_count + 1))
+    done
+    if [ "$stopped_count" -eq 0 ]; then
+        echo "[deploy] 기존 앱의 복귀 정지 목록을 입증하지 못했습니다. 외부 쓰기·스케줄 차단과 수동 확인이 필요합니다." >&2
+        return 1
+    fi
     audit_schema_database rollback || return 1
     python3 "$SCHEMA_GUARD" allow-rollback --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-audit.json" \
         --runtime "$STAGE/.env.runtime" --previous-runtime "$DEST/.env.runtime" --image "$previous_image" --target-image "$IMAGE" \
@@ -525,8 +543,11 @@ rollback() {
         restore_failed=0
 
         if ! record_restart_container target; then
-            stop_schema_incompatible_apps || true
-            echo "[deploy] 교체 관계 미확인. 앱 정지와 백업을 유지하고 수동 복구하세요." >&2
+            if stop_schema_incompatible_apps; then
+                echo "[deploy] 교체 관계 미확인. 확인된 관리 앱의 정지 검사와 백업을 유지하고 수동 확인하세요." >&2
+            else
+                echo "[deploy] 교체 관계와 앱 정지를 입증하지 못했습니다. 외부 쓰기·스케줄 차단과 수동 확인이 필요하며 백업을 보존합니다." >&2
+            fi
             exit "$result"
         fi
 
@@ -616,6 +637,10 @@ done
 
 previous_image_id=""
 current_container="$(find_app_container)"
+if [ -z "$current_container" ]; then
+    current_container="$(python3 "$SCHEMA_GUARD" find-forward-candidate --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-preflight.json" \
+        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE")"
+fi
 if [ -n "$current_container" ]; then
     previous_image_id="$(docker inspect --format '{{.Image}}' "$current_container")"
     current_owner="$(container_owner "$current_container")"
@@ -645,7 +670,19 @@ if [ -n "$current_container" ]; then
     remember_restart_policy "$current_container"
 else
     python3 "$SCHEMA_GUARD" prepare-absent --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-preflight.json" \
-        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID"
+        --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" --deployment-id "$DEPLOYMENT_ID" --project "$APP_PROJECT"
+fi
+
+layout="$(python3 "$SCHEMA_GUARD" deployment-layout --state "$MISSION_SCHEMA_STATE" --audit "$STAGE/schema-preflight.json" \
+    --runtime "$STAGE/.env.runtime" --image "$IMAGE" --restart-state "$MISSION_RESTART_STATE" \
+    --deployment-id "$DEPLOYMENT_ID" --project "$APP_PROJECT")"
+if [[ ! "$layout" =~ ^(forward|normal)[[:space:]](app|ooga-app-migration)$ ]]; then exit 1; fi
+APP_PROJECT="${BASH_REMATCH[2]}"
+FORWARD_ONLY=false
+if [ "${BASH_REMATCH[1]}" = forward ]; then
+    FORWARD_ONLY=true
+    LEGACY_CONTAINER=""
+    LEGACY_RUNNING=false
 fi
 
 ACTIVATED=1
@@ -653,6 +690,10 @@ PRESERVE_BACKUP=1
 # 어떤 앱 기동이나 이관보다 먼저 구버전의 자동 재시작 해제와 정지를 검증한다.
 if [ -n "$current_container" ]; then
     quiesce_schema_container "$current_container"
+    if [ "$FORWARD_ONLY" = true ] && [ "$(docker inspect --format '{{.Name}}' "$current_container")" != "/$APP_CONTAINER" ]; then
+        [ -z "$(find_app_container)" ] || { echo "[deploy] 보관 실패본의 이름 복원 대상이 충돌합니다." >&2; exit 1; }
+        docker rename "$current_container" "$APP_CONTAINER"
+    fi
 fi
 
 for file in docker-compose.yml .env .env.runtime; do
@@ -704,8 +745,10 @@ if ! finish_restart_policy; then
 fi
 PRESERVE_BACKUP=0
 if [ -n "$LEGACY_CONTAINER" ]; then
-    docker rm "$LEGACY_CONTAINER" ||
-        echo "[deploy] 보관한 기존 컨테이너를 정리하지 못했습니다: $legacy_name" >&2
+    if ! docker rm "$LEGACY_CONTAINER"; then
+        PRESERVE_BACKUP=1
+        echo "[deploy] 보관본 정리 실패. 정상 앱과 백업을 유지하며 다음 배포 전 출처 확인과 승인된 정리가 필요합니다: $legacy_name" >&2
+    fi
 fi
 # 삭제는 워크플로의 별도 시간 제한에서 실행한다. 실제 교체 전 이미지 ID만 전달한다.
 if [ -n "${POST_DEPLOY_CONTEXT:-}" ]; then

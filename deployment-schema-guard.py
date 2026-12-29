@@ -108,6 +108,85 @@ def actual_configuration(container):
     return connection_fingerprint(actual), owner
 
 
+def application_scope():
+    scoped = set()
+    for project in ("app", "ooga-app-migration"):
+        scoped.update(docker("container", "ls", "--all", "--quiet", "--no-trunc", "--filter",
+                             "label=com.docker.compose.project=" + project,
+                             "--filter", "label=com.docker.compose.service=app").splitlines())
+    named = set(docker("container", "ls", "--all", "--quiet", "--no-trunc",
+                       "--filter", "name=^/oogachaka-app$").splitlines())
+    return scoped, named
+
+
+def verify_preparation_scope(record, runtime, image, current=None):
+    if record.get("targetProject") not in ("app", "ooga-app-migration"):
+        raise RecoveryEvidenceError("배포 대상 프로젝트 미확인")
+    proofs = [record.get(key) for key in ("preparedCurrent", "currentReplacement", "restoreSource")]
+    known = {proof["containerId"] for proof in proofs if isinstance(proof, dict) and proof.get("containerId")}
+    scoped, named = application_scope()
+    if not (scoped | named).issubset(known):
+        raise RecoveryEvidenceError("정지 전 범위에 출처 불명의 앱 또는 잔여 보관본이 있음")
+    identity = docker("inspect", "--format", "{{.Id}}", current) if current else None
+    archived = (record.get("forwardOnly") is True and not named and identity in known
+                and docker("inspect", "--format", "{{.Name}}", current).startswith("/oogachaka-app.previous-"))
+    if (current and named != {identity} and not archived) or (not current and (named or scoped)):
+        raise RecoveryEvidenceError("정지 전 실제 앱과 보관 관계 미확인")
+    for container in scoped | named:
+        fingerprint, owner = actual_configuration(container)
+        actual_image = docker("inspect", "--format", "{{.Image}}", container)
+        if (fingerprint != database_fingerprint(runtime) or not trusted_image(actual_image, image)
+                or not any(isinstance(proof, dict) and proof.get("containerId") == container
+                    and proof.get("imageId") == actual_image and proof.get("owner") == owner
+                    and proof.get("configurationFingerprint") == fingerprint
+                    and proof.get("databaseFingerprint") == record.get("databaseFingerprint") for proof in proofs)):
+            raise RecoveryEvidenceError("정지 전 컨테이너·이미지·DB·설정 근거 불일치")
+        if container != identity and docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", container) != "false no":
+            raise RecoveryEvidenceError("정지 전 잔여 보관본의 상태 미확인")
+
+
+def find_forward_candidate(journal_path, runtime, image):
+    path = Path(journal_path)
+    if not path.exists() and not path.is_symlink(): return ""
+    saved = read_state(path)
+    if not saved or saved.get("kind") != "mission-restart-policy":
+        raise RecoveryEvidenceError("보관된 실패본 기록 미확인")
+    proof = saved.get("currentReplacement")
+    if proof is None: return ""
+    if not isinstance(proof, dict) or saved.get("restoreSource") is not None:
+        raise RecoveryEvidenceError("보관된 앱은 전진 전용 실패본으로 확인되지 않음")
+    present = set(docker("container", "ls", "--all", "--quiet", "--no-trunc").splitlines())
+    identity = proof.get("containerId")
+    if identity not in present: return ""
+    fingerprint, owner = actual_configuration(identity)
+    if (identity != saved.get("containerId") or proof.get("imageId") != saved.get("imageId")
+            or docker("inspect", "--format", "{{.Image}}", identity) != proof.get("imageId")
+            or fingerprint != database_fingerprint(runtime) or fingerprint != proof.get("configurationFingerprint")
+            or fingerprint != saved.get("configurationFingerprint") or owner != proof.get("owner")
+            or proof.get("databaseFingerprint") != saved.get("databaseFingerprint")
+            or not trusted_image(proof.get("imageId", ""), image)
+            or docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", identity) != "false no"
+            or not docker("inspect", "--format", "{{.Name}}", identity).startswith("/oogachaka-app.previous-")):
+        raise RecoveryEvidenceError("보관된 실패본의 관리·교체 출처 미확인")
+    # 발견은 조작 허가가 아니다. 같은 실제 DB 감사와 현재 근거의 시각·정책을 다시 검사해야 한다.
+    return identity
+
+
+def deployment_layout(journal_path, deployment_id, project):
+    saved = read_state(journal_path)
+    if (not saved or saved.get("kind") != "mission-restart-policy" or saved.get("lastDeploymentId") != deployment_id
+            or saved.get("targetProject") not in ("app", "ooga-app-migration")):
+        raise RecoveryEvidenceError("현재 실행의 배포 범위 미확인")
+    if saved.get("forwardOnly") is True:
+        proof = saved.get("preparedCurrent")
+        if not isinstance(proof, dict) or proof.get("owner") != saved["targetProject"] + "/app":
+            raise RecoveryEvidenceError("전진 실패본의 동일 프로젝트 미확인")
+        return "forward " + saved["targetProject"]
+    if project != saved["targetProject"]:
+        raise RecoveryEvidenceError("준비한 배포 프로젝트 불일치")
+    return "normal " + project
+
+
 def prepare_stopped_forward(audit_path, runtime, image, container, journal_path, deployment_id):
     saved = read_state(journal_path)
     audit = read_state(audit_path)
@@ -141,7 +220,8 @@ def prepare_stopped_forward(audit_path, runtime, image, container, journal_path,
     if policy != restart_policy(replacement.get("policy")):
         raise RecoveryEvidenceError("정지 실패본 자신의 선언 정책 출처 불일치")
     saved.update(lastDeploymentId=deployment_id, preparedAtNanos=time.time_ns(), restoreSource=None, forwardOnly=True,
-                 preparedCurrent=dict(replacement))
+                 preparedCurrent=dict(replacement), targetProject=owner.split("/", 1)[0])
+    verify_preparation_scope(saved, runtime, image, container)
     write_state(journal_path, saved)
     print("[deploy] 확인된 정지 실패본의 전진 전용 재개입니다. 이전 앱 자동 복귀는 차단합니다.", file=sys.stderr)
     return policy
@@ -219,14 +299,16 @@ def prepare_previous(state, audit_path, runtime, image, previous_runtime, previo
                 or previous_source.get("databaseFingerprint") != proof["databaseFingerprint"]):
             return prepare_stopped_forward(audit_path, runtime, image, container, journal_path, deployment_id)
         source = previous_source
-    write_state(path, dict(identity, format=2, kind="mission-restart-policy", originalPolicy=original,
-                          lastDeploymentId=deployment_id, restoreSource=source, preparedAtNanos=time.time_ns(),
-                          currentReplacement=saved.get("currentReplacement") if saved else None,
-                          preparedCurrent=dict(identity, owner=owner)))
+    record = dict(identity, format=2, kind="mission-restart-policy", originalPolicy=original,
+                  lastDeploymentId=deployment_id, restoreSource=source, preparedAtNanos=time.time_ns(),
+                  currentReplacement=saved.get("currentReplacement") if saved else None,
+                  preparedCurrent=dict(identity, owner=owner), targetProject=project)
+    verify_preparation_scope(record, runtime, image, container)
+    write_state(path, record)
     return original
 
 
-def prepare_absent(audit_path, runtime, image, journal_path, deployment_id):
+def prepare_absent(audit_path, runtime, image, journal_path, deployment_id, project="app"):
     audit = read_state(audit_path)
     if (not audit or audit.get("deploymentId") != deployment_id or audit.get("quiesced") is not False
             or audit.get("image") != image or audit.get("configurationFingerprint") != database_fingerprint(runtime)):
@@ -236,9 +318,11 @@ def prepare_absent(audit_path, runtime, image, journal_path, deployment_id):
             not saved or saved.get("kind") != "mission-restart-policy"
             or any(saved.get(field) != audit.get(field) for field in ("databaseFingerprint", "configurationFingerprint"))):
         raise RecoveryEvidenceError("기존 앱 부재 경로의 잔여 정책 대상 미확인")
-    write_state(journal_path, dict(format=2, kind="mission-restart-policy", lastDeploymentId=deployment_id,
-        databaseFingerprint=audit["databaseFingerprint"], configurationFingerprint=audit["configurationFingerprint"],
-        restoreSource=None, absent=True, preparedAtNanos=time.time_ns()))
+    record = dict(format=2, kind="mission-restart-policy", lastDeploymentId=deployment_id,
+                  databaseFingerprint=audit["databaseFingerprint"], configurationFingerprint=audit["configurationFingerprint"],
+                  restoreSource=None, absent=True, preparedAtNanos=time.time_ns(), targetProject=project)
+    verify_preparation_scope(record, runtime, image)
+    write_state(journal_path, record)
 
 
 def declared_policy(project_dir, project):
@@ -337,6 +421,16 @@ def check_compose_scope(project_dir, project, stopped_containers):
                        "--filter", "name=^/oogachaka-app$").splitlines())
     if not selected.issubset(set(stopped_containers)) or not named.issubset(set(stopped_containers)):
         raise RecoveryEvidenceError("기동 직전 선택 범위에 검증하지 않은 앱이 있음")
+
+
+def confirm_stopped_scope(journal_path, deployment_id, runtime, image):
+    scoped, named = application_scope()
+    known = set(managed_container_ids(journal_path, deployment_id))
+    if not (scoped | named).issubset(known):
+        raise RecoveryEvidenceError("정지 확인 범위에 관리 출처가 불명인 앱이 남아 있음")
+    for container in scoped | named:
+        require_managed_container(journal_path, deployment_id, container, runtime, image)
+    if scoped or named: confirm_stopped(sorted(scoped | named))
 
 
 def confirm_start(journal_path, deployment_id, audit_path, runtime, image, stopped_containers, project_dir, project):
@@ -493,7 +587,7 @@ def precheck_image(state_path, project_dir, project, image):
         raise ValueError("배포 대상 이미지 식별·호환 미확인")
     if docker("compose", "-p", project, "--project-directory", project_dir, "config", "--images", "app").splitlines() != [image]:
         raise ValueError("배포 대상과 실제 이미지 불일치")
-    if Path(state_path).exists():
+    if Path(state_path).exists() or Path(state_path).is_symlink():
         state = read_state(state_path)
         if (not state or state.get("epoch") not in ("pre-v13", "mission-policy-v1", CAPABILITY)
                 or not re.fullmatch("[0-9a-f]{64}", str(state.get("databaseFingerprint", "")))):
@@ -557,7 +651,7 @@ def audit_database(state_path, audit_path, runtime, project_dir, project, image,
     if (proof["accountV14"] or proof["accountV14Possible"] or prior_account_unknown) and docker("image", "inspect", "--format",
             '{{index .Config.Labels "com.ject.oogachaka.account-policy"}}', image) != "withdrawal-v1":
         raise ValueError("대상 이미지의 계정 호환 미확인")
-    if Path(state_path).exists():
+    if Path(state_path).exists() or Path(state_path).is_symlink():
         if prior is None or prior.get("epoch") not in ("pre-v13", "mission-policy-v1", CAPABILITY):
             raise ValueError("기존 경계 미확인")
         if proof["state"] != "complete":
@@ -599,10 +693,10 @@ def checked_audit(audit_path, runtime, image):
 
 def mark_start(path, runtime, audit_path, image):
     audit = checked_audit(audit_path, runtime, image)
-    if Path(path).exists() and audit["state"] != "complete":
+    if (Path(path).exists() or Path(path).is_symlink()) and audit["state"] != "complete":
         raise ValueError("이전 시도가 있는 첫 전환 차단")
     prior = read_state(path)
-    if Path(path).exists() and prior is None:
+    if (Path(path).exists() or Path(path).is_symlink()) and prior is None:
         raise ValueError("기동 직전 경계 재확인 실패")
     account_boundary = audit["accountV14"] or audit["accountV14Possible"]
     if prior is not None and prior.get("accountBoundary") is not False:
@@ -619,6 +713,21 @@ def confirm_stopped(containers):
             raise ValueError("기동 직전 정지·자동 재시작 차단 미확인")
 
 
+def previous_marker_matches(prior, audit, deployment_id):
+    return (isinstance(prior, dict) and prior.get("format") == 2
+            and prior.get("epoch") == CAPABILITY and prior.get("phase") == "attempted"
+            and prior.get("timelineBoundary") is False and isinstance(prior.get("accountBoundary"), bool)
+            and isinstance(deployment_id, str) and bool(re.fullmatch("[A-Za-z0-9._-]+", deployment_id))
+            and isinstance(prior.get("deploymentId"), str) and bool(re.fullmatch("[A-Za-z0-9._-]+", prior["deploymentId"]))
+            and prior["deploymentId"] != deployment_id
+            and isinstance(prior.get("image"), str) and immutable(prior["image"])
+            and prior.get("state") in ("fresh", "pre-v13", "complete")
+            and bool(re.fullmatch("[0-9a-f]{64}", str(prior.get("databaseFingerprint", ""))))
+            and bool(re.fullmatch("[0-9a-f]{64}", str(prior.get("configurationFingerprint", ""))))
+            and all(prior.get(field) == audit.get(field)
+                    for field in ("databaseFingerprint", "configurationFingerprint")))
+
+
 def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_image,
                      previous_dir=None, project=None, stopped_containers=None, preflight_audit=None, deployment_id=None):
     audit = checked_audit(audit_path, runtime, target_image)
@@ -629,9 +738,11 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
     check_compose_scope(previous_dir, project, stopped_containers or [])
     own_audit = None
     marker_exists = Path(path).exists() or Path(path).is_symlink()
+    prior = read_state(path) if marker_exists else None
     if audit.get("timelineV15Possible") is True and audit.get("timelineV15") is False:
         # 현재 기동 표식도 DB 쓰기도 시작되지 않은 경로만 기존 복귀 조건으로 보낸다.
-        if (marker_exists or audit.get("timelineState") != "pending"
+        if ((marker_exists and not previous_marker_matches(prior, audit, deployment_id))
+                or audit.get("timelineState") != "pending"
                 or audit.get("timelineAbsenceProven") is not True):
             return False
         confirm_stopped(stopped_containers)
@@ -700,7 +811,7 @@ def rollback_allowed(path, runtime, previous_runtime, image, audit_path, target_
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["precheck", "audit", "mark", "allow-rollback", "prepare-previous", "prepare-absent",
-                                         "plan-replacement", "record-current", "policy-current", "check-restore-source", "check-managed", "managed-ids", "confirm-start", "confirm-result", "finish-restart"])
+                                         "plan-replacement", "record-current", "policy-current", "check-restore-source", "check-managed", "managed-ids", "confirm-start", "confirm-result", "find-forward-candidate", "deployment-layout", "check-stopped", "finish-restart"])
     for field in ["state", "runtime", "audit", "image"]:
         parser.add_argument("--" + field, required=True)
     parser.add_argument("--previous-runtime")
@@ -728,7 +839,7 @@ def main():
             finish_restart(args.restart_state, args.deployment_id, args.container)
             return 0
         if args.mode == "prepare-absent" and args.restart_state and args.deployment_id:
-            prepare_absent(args.audit, args.runtime, args.image, args.restart_state, args.deployment_id)
+            prepare_absent(args.audit, args.runtime, args.image, args.restart_state, args.deployment_id, args.project or "app")
             return 0
         if args.mode == "plan-replacement" and args.restart_state and args.deployment_id and args.project_dir and args.project:
             plan_replacement(args.restart_state, args.deployment_id, args.image, args.runtime, args.project_dir, args.project)
@@ -755,6 +866,15 @@ def main():
             return 0
         if args.mode == "confirm-result" and args.restart_state and args.deployment_id and args.project_dir and args.project and args.role:
             confirm_result(args.restart_state, args.deployment_id, args.runtime, args.image, args.project_dir, args.project, args.role)
+            return 0
+        if args.mode == "find-forward-candidate" and args.restart_state:
+            print(find_forward_candidate(args.restart_state, args.runtime, args.image))
+            return 0
+        if args.mode == "deployment-layout" and args.restart_state and args.deployment_id and args.project:
+            print(deployment_layout(args.restart_state, args.deployment_id, args.project))
+            return 0
+        if args.mode == "check-stopped" and args.restart_state and args.deployment_id:
+            confirm_stopped_scope(args.restart_state, args.deployment_id, args.runtime, args.image)
             return 0
         if args.mode == "precheck" and args.project_dir and args.project:
             precheck_image(args.state, args.project_dir, args.project, args.image)
