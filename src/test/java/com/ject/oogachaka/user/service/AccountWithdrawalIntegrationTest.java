@@ -3,7 +3,9 @@ package com.ject.oogachaka.user.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.ject.oogachaka.auth.entity.SocialAccount;
@@ -78,7 +80,7 @@ import org.springframework.transaction.TransactionDefinition;
 class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
     @Autowired private UserWithdrawalService withdrawal;
     @Autowired private UserProfileService profiles;
-    @Autowired private UserService users;
+    @MockitoSpyBean private UserService users;
     @MockitoSpyBean private FamilyService families;
     @Autowired private SocialAccountService accounts;
     @Autowired private SocialAccountRepository socialAccounts;
@@ -232,7 +234,7 @@ class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
         assertRecords(h);
     }
 
-    // 탈퇴 트랜잭션과 각 경계의 요청을 겹쳐도 중지 커밋 뒤 코드·갱신·등록·프로필로 이용 권한을 복원하지 않는다.
+    // 재발급·갱신·등록·수정은 잠금 호출 진입과 커밋 전 미완료를 확인한다. 직접 저장소를 잠그는 JOIN은 종료 뒤 거절만 확인한다.
     @ParameterizedTest
     @EnumSource(RevocationRace.class)
     void 탈퇴와_입장_재발급_갱신_등록_수정의_경합에서_권한을_복원하지_않는다(RevocationRace race) throws Exception {
@@ -248,7 +250,12 @@ class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
             case REISSUE -> contender = () -> families.reissueInviteCode(h.parent());
             case REFRESH -> {
                 String refresh = tokens.issue(h.parent()).refreshToken();
-                contender = () -> tokens.refresh(refresh);
+                when(tokenStore.rotate(any(), any())).thenReturn(true);
+                var renewed = tokens.refresh(refresh);
+                assertThat(renewed.refreshToken()).isNotEqualTo(refresh);
+                // 정상 갱신이 가능한 전제는 유지하고, 이후 자격 차단이 저장소까지 도달하지 않는지 구분한다.
+                clearInvocations(tokenStore);
+                contender = () -> tokens.refresh(renewed.refreshToken());
             }
             case REGISTER -> contender = () -> {
                 registrations.register(h.parent(), new PushRegistrationRequest("TEST_ONLY_DEVICE", DevicePlatform.IOS));
@@ -257,7 +264,8 @@ class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
             case PROFILE -> contender = () -> profiles.updateChildProfile(h.parent(), h.child(), request("금지", null), null);
             default -> throw new AssertionError(race);
         }
-        assertAfterWithdrawal(h, contender, expected);
+        assertAfterWithdrawal(h, contender, expected, race);
+        if (race == RevocationRace.REFRESH) verifyNoInteractions(tokenStore);
         assertThat(devices.findAllByUserIdIn(h.allIds())).isEmpty();
         assertThat(user(h.child()).getNickname()).isEqualTo("자녀");
         assertRecords(h);
@@ -280,24 +288,25 @@ class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
         assertThat(sql().queryForObject("select count(*) from users where nickname = ?", Long.class, nickname)).isEqualTo(1L);
     }
 
-    // 소셜 로그인과 탈퇴가 겹치면 이전 사용자를 반환하지 않고 충돌 후 새 가입 또는 곧바로 새 가입만 허용한다.
+    // 기존 소셜 연결을 읽은 로그인은 사용자 잠금에서 기다린 뒤 409이며, 커밋 뒤 재시도만 새 계정으로 가입한다.
     @Test
     void 탈퇴_중_소셜_로그인은_이전_사용자를_되살리지_않는다() throws Exception {
         Household h = household(false);
         ExecutorService pool = Executors.newFixedThreadPool(2);
-        CountDownLatch stopped = new CountDownLatch(1), release = new CountDownLatch(1), started = new CountDownLatch(1);
+        CountDownLatch stopped = new CountDownLatch(1), release = new CountDownLatch(1), reachedLock = new CountDownLatch(1);
         try {
-            Future<?> first = pool.submit(() -> newTransaction().executeWithoutResult(status -> {
-                withdrawal.withdraw(h.parent()); stopped.countDown(); await(release);
-            }));
-            assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
-            Future<?> second = pool.submit(() -> {
-                started.countDown();
-                try {
-                    assertThat(accounts.findOrCreate(AuthProvider.GOOGLE, hash(h.parent()), "재가입", null).userId()).isNotEqualTo(h.parent());
-                } catch (BusinessException e) { assertThat(e.getErrorCode()).isEqualTo(ErrorCode.CONFLICT); }
+            Future<?> first = pool.submit(() -> {
+                var tx = newTransaction();
+                tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+                tx.executeWithoutResult(status -> {
+                    withdrawal.withdraw(h.parent()); stopped.countDown(); await(release);
+                });
             });
-            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+            assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
+            observeUserLock(h.parent(), reachedLock);
+            Future<?> second = pool.submit(() -> assertError(
+                () -> accounts.findOrCreate(AuthProvider.GOOGLE, hash(h.parent()), "재가입", null), ErrorCode.CONFLICT));
+            assertWaitingAtLock(second, reachedLock);
             release.countDown(); first.get(10, TimeUnit.SECONDS); second.get(10, TimeUnit.SECONDS);
             var account = accounts.findOrCreate(AuthProvider.GOOGLE, hash(h.parent()), "재가입", null);
             assertThat(account.userId()).isNotEqualTo(h.parent());
@@ -523,20 +532,31 @@ class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
         assertThat(sql().queryForObject("select count(*) from point_hist where user_id = ? and amount = 765 and after_point = 765", Long.class, h.child())).isEqualTo(1L);
     }
 
-    private void assertAfterWithdrawal(Household h, Callable<?> contender, ErrorCode error) throws Exception {
+    private void assertAfterWithdrawal(Household h, Callable<?> contender, ErrorCode error, RevocationRace race) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(2);
         CountDownLatch stopped = new CountDownLatch(1), release = new CountDownLatch(1), started = new CountDownLatch(1);
+        CountDownLatch reachedLock = new CountDownLatch(1);
         try {
             Future<?> first = pool.submit(() -> {
                 var tx = newTransaction();tx.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
                 tx.executeWithoutResult(status -> {withdrawal.withdraw(h.parent());stopped.countDown();await(release);});
             });
             assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
+            // 탈퇴가 이미 잠근 뒤 설치하여 경쟁 요청의 실제 호출만 관측한다. 잠금의 실 구현은 대체하지 않는다.
+            switch (race) {
+                case REISSUE, PROFILE -> observeFamilyLock(h.family(), reachedLock);
+                case REFRESH, REGISTER -> observeAvailableUserLock(h.parent(), reachedLock);
+                case JOIN -> { /* 저장소 직접 잠금 경로에는 서비스 스파이 신호를 잠금 도달 근거로 쓰지 않는다. */ }
+            }
             Future<?> second = pool.submit(() -> {
                 started.countDown();
                 assertError(() -> { try { contender.call(); } catch (RuntimeException e) { throw e; } catch (Exception e) { throw new IllegalStateException(e); } }, error);
             });
-            assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+            if (race == RevocationRace.JOIN) {
+                assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+            } else {
+                assertWaitingAtLock(second, reachedLock);
+            }
             release.countDown();
             first.get(10, TimeUnit.SECONDS);
             second.get(10, TimeUnit.SECONDS);
@@ -545,6 +565,37 @@ class AccountWithdrawalIntegrationTest extends MySqlIntegrationTest {
             pool.shutdownNow();
             pool.awaitTermination(10, TimeUnit.SECONDS);
         }
+    }
+
+    private void observeFamilyLock(Long familyId, CountDownLatch reachedLock) {
+        FamilyService target = AopTestUtils.getUltimateTargetObject(families);
+        doAnswer(invocation -> {
+            reachedLock.countDown();
+            return invocation.callRealMethod();
+        }).when(target).lockFamily(familyId);
+    }
+
+    private void observeAvailableUserLock(Long userId, CountDownLatch reachedLock) {
+        UserService target = AopTestUtils.getUltimateTargetObject(users);
+        doAnswer(invocation -> {
+            reachedLock.countDown();
+            return invocation.callRealMethod();
+        }).when(target).lockAvailableUser(userId);
+    }
+
+    private void observeUserLock(Long userId, CountDownLatch reachedLock) {
+        UserService target = AopTestUtils.getUltimateTargetObject(users);
+        doAnswer(invocation -> {
+            reachedLock.countDown();
+            return invocation.callRealMethod();
+        }).when(target).lockUser(userId);
+    }
+
+    private void assertWaitingAtLock(Future<?> contender, CountDownLatch reachedLock) throws Exception {
+        assertThat(reachedLock.await(10, TimeUnit.SECONDS)).as("경쟁 요청의 실제 잠금 메서드 진입").isTrue();
+        assertThatThrownBy(() -> contender.get(200, TimeUnit.MILLISECONDS))
+            .as("잠금 호출에 진입한 경쟁 요청은 탈퇴 커밋 전 완료되지 않음")
+            .isInstanceOf(java.util.concurrent.TimeoutException.class);
     }
 
     private void concurrently(Callable<?> first, Callable<?> second) throws Exception {

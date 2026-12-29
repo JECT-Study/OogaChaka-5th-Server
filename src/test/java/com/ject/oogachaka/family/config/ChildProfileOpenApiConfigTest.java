@@ -17,17 +17,23 @@ class ChildProfileOpenApiConfigTest {
 
     // Java 전용 플래그를 문서에 내보내지 않고 전각 공백·NBSP·줄바꿈 판정과 생략 계약을 유지한다.
     @Test
-    void 자녀_문서의_공백_검증식은_서버와_같은_입력을_허용한다() {
+    void 자녀_문서의_공백_검증식은_서버와_같은_입력을_허용한다() throws Exception {
         var schemas = ModelConverters.getInstance().read(ChildProfileUpdateRequest.class);
         var openApi = new OpenAPI().components(new Components().schemas(schemas)
             .addSchemas("OtherRequest", new StringSchema().pattern("(?U).*\\S.*")));
         Schema<?> child = schemas.get("ChildProfileUpdateRequest");
         var required = child.getRequired();
-        var reference = Pattern.compile("(?U).*\\S.*");
 
         new ChildProfileOpenApiConfig().childProfilePatternCustomizer().customise(openApi);
 
         for (String field : List.of("nickname", "profileImageUrl")) {
+            var constraint = ChildProfileUpdateRequest.class.getDeclaredField(field)
+                .getAnnotation(jakarta.validation.constraints.Pattern.class);
+            int flags = 0;
+            for (var flag : constraint.flags()) {
+                flags |= flag.getValue();
+            }
+            var reference = Pattern.compile(constraint.regexp(), flags);
             Schema<?> property = child.getProperties().get(field);
             assertThat(property.getPattern()).doesNotContain("(?U)");
             var documented = Pattern.compile(property.getPattern());
