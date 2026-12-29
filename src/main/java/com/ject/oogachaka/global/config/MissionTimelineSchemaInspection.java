@@ -100,7 +100,12 @@ final class MissionTimelineSchemaInspection {
             try (var rows = statement.executeQuery("SHOW GRANTS")) {
                 while (rows.next()) grants.add(rows.getString(1));
             }
-            return visibleTriggerScope(grants, database);
+            if (visibleTriggerScope(grants, database)) return true;
+            // DB 범위의 밑줄 리터럴 표기는 서버 모드 0을 실제로 확인한 경우에만 한 번 해석한다.
+            try (var rows = statement.executeQuery("SELECT @@partial_revokes")) {
+                if (!rows.next() || rows.getInt(1) != 0 || rows.wasNull() || rows.next()) return false;
+            }
+            return visibleLiteralDatabaseScope(grants, database);
         } catch (java.sql.SQLException failure) {
             // 권한 조회 실패를 잔여 트리거 0건으로 해석하지 않는다. 계정·권한 원문도 노출하지 않는다.
             return false;
@@ -124,6 +129,43 @@ final class MissionTimelineSchemaInspection {
             }
         }
         return visible.size() == 3;
+    }
+
+    private static boolean visibleLiteralDatabaseScope(List<String> grants, String database) {
+        var grant = Pattern.compile("^GRANT (.+?) ON (.+?) TO .+$");
+        for (String value : grants) {
+            var match = grant.matcher(value);
+            if (!match.matches()) continue;
+            boolean trigger = java.util.Arrays.stream(match.group(1).split(","))
+                .map(String::trim).anyMatch(part -> part.equals("TRIGGER") || part.equals("ALL PRIVILEGES"));
+            if (trigger && literalDatabaseScope(match.group(2), database)) return true;
+        }
+        return false;
+    }
+
+    private static boolean literalDatabaseScope(String scope, String database) {
+        if (database == null || database.isBlank() || scope.isEmpty() || scope.charAt(0) != '`') return false;
+        StringBuilder name = new StringBuilder();
+        boolean escapedUnderscore = false;
+        int index = 1;
+        while (index < scope.length()) {
+            char value = scope.charAt(index++);
+            if (value == '`') {
+                if (index < scope.length() && scope.charAt(index) == '`') {
+                    name.append('`'); index++; continue;
+                }
+                // 개별 표 범위에는 이 해석을 적용하지 않으며 닫는 인용 뒤 경계도 전체 대조한다.
+                return escapedUnderscore && scope.substring(index).equals(".*") && database.contentEquals(name);
+            }
+            if (value == '\\') {
+                if (index >= scope.length() || scope.charAt(index++) != '_') return false;
+                name.append('_'); escapedUnderscore = true;
+            } else {
+                if (value == '_' || value == '%') return false;
+                name.append(value);
+            }
+        }
+        return false;
     }
 
     static boolean approvedResource(ClassLoader loader) throws Exception {
