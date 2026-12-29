@@ -126,7 +126,7 @@ def verify_preparation_scope(record, runtime, image, current=None):
     known = {proof["containerId"] for proof in proofs if isinstance(proof, dict) and proof.get("containerId")}
     scoped, named = application_scope()
     if not (scoped | named).issubset(known):
-        raise RecoveryEvidenceError("정지 전 범위에 출처 불명의 앱 또는 잔여 보관본이 있음")
+        raise RecoveryEvidenceError("정지 전 범위에 출처 불명의 앱 또는 잔여 보관본이 있음. 정확한 ID·이미지·DB·설정과 승인 후 수동 조치 필요")
     identity = docker("inspect", "--format", "{{.Id}}", current) if current else None
     archived = (record.get("forwardOnly") is True and not named and identity in known
                 and docker("inspect", "--format", "{{.Name}}", current).startswith("/oogachaka-app.previous-"))
@@ -145,6 +145,50 @@ def verify_preparation_scope(record, runtime, image, current=None):
             raise RecoveryEvidenceError("정지 전 잔여 보관본의 상태 미확인")
 
 
+def exact_container_inventory():
+    entries = docker("container", "ls", "--all", "--quiet", "--no-trunc").splitlines()
+    if len(entries) != len(set(entries)) or any(not re.fullmatch("[0-9a-f]{64}", entry) for entry in entries):
+        raise RecoveryEvidenceError("기록된 정확한 컨테이너의 존재·부재 조회 미확인")
+    return set(entries)
+
+
+def archived_source(saved, present, runtime, image):
+    if not isinstance(saved, dict) or saved.get("kind") != "mission-restart-policy" or not saved.get("lastDeploymentId"):
+        raise RecoveryEvidenceError("보관 원본의 이전 실행 기록 미확인")
+    source = saved.get("restoreSource")
+    current = saved.get("preparedCurrent")
+    replacement = saved.get("currentReplacement")
+    if not isinstance(source, dict) or not isinstance(current, dict) or not isinstance(replacement, dict):
+        raise RecoveryEvidenceError("보관 원본의 이전 관리·교체 근거 미확인")
+    identity = source.get("containerId")
+    failed = replacement.get("containerId")
+    if (not isinstance(identity, str) or not re.fullmatch("[0-9a-f]{64}", identity)
+            or not isinstance(failed, str) or not re.fullmatch("[0-9a-f]{64}", failed)
+            or identity == failed or failed in present or identity not in present
+            or failed != saved.get("containerId") or replacement.get("imageId") != saved.get("imageId")
+            or any(source.get(field) != current.get(field) for field in
+                   ("containerId", "imageId", "owner", "configurationFingerprint", "databaseFingerprint"))
+            or source.get("databaseFingerprint") != saved.get("databaseFingerprint")
+            or replacement.get("databaseFingerprint") != saved.get("databaseFingerprint")
+            or source.get("configurationFingerprint") != saved.get("configurationFingerprint")
+            or replacement.get("configurationFingerprint") != saved.get("configurationFingerprint")):
+        raise RecoveryEvidenceError("실패본 부재와 보관 원본의 정확한 대상 근거 불일치")
+    fingerprint, owner = actual_configuration(identity)
+    if (docker("inspect", "--format", "{{.Id}}", identity) != identity
+            or docker("inspect", "--format", "{{.Image}}", identity) != source.get("imageId")
+            or not trusted_image(source.get("imageId", ""), image)
+            or fingerprint is None or fingerprint != database_fingerprint(runtime)
+            or fingerprint != source.get("configurationFingerprint") or owner != source.get("owner")
+            or docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", identity) != "false no"
+            or not docker("inspect", "--format", "{{.Name}}", identity).startswith("/oogachaka-app.previous-")):
+        raise RecoveryEvidenceError("보관 원본의 이미지·설정·관리·정지 근거 미확인")
+    actual_policy = restart_policy(json.loads(docker("inspect", "--format", "{{json .HostConfig.RestartPolicy}}", identity)))
+    if actual_policy != {"Name": "no", "MaximumRetryCount": 0}:
+        raise RecoveryEvidenceError("보관 원본의 자동 재시작 차단 미확인")
+    restart_policy(source.get("originalPolicy"))
+    return source
+
+
 def find_forward_candidate(journal_path, runtime, image):
     path = Path(journal_path)
     if not path.exists() and not path.is_symlink(): return ""
@@ -152,12 +196,29 @@ def find_forward_candidate(journal_path, runtime, image):
     if not saved or saved.get("kind") != "mission-restart-policy":
         raise RecoveryEvidenceError("보관된 실패본 기록 미확인")
     proof = saved.get("currentReplacement")
-    if proof is None: return ""
-    if not isinstance(proof, dict) or saved.get("restoreSource") is not None:
-        raise RecoveryEvidenceError("보관된 앱은 전진 전용 실패본으로 확인되지 않음")
-    present = set(docker("container", "ls", "--all", "--quiet", "--no-trunc").splitlines())
-    identity = proof.get("containerId")
-    if identity not in present: return ""
+    if proof is None:
+        if saved.get("restoreSource") is not None or saved.get("containerId") is not None:
+            raise RecoveryEvidenceError("기록된 실패 컨테이너의 정확한 대상 미확인")
+        return ""
+    if not isinstance(proof, dict) or not isinstance(proof.get("containerId"), str) or not re.fullmatch("[0-9a-f]{64}", proof["containerId"]):
+        raise RecoveryEvidenceError("기록된 실패 컨테이너의 정확한 대상 미확인")
+    present = exact_container_inventory()
+    identity = proof["containerId"]
+    if identity not in present:
+        if saved.get("restoreSource") is not None:
+            source = saved["restoreSource"]
+            if not isinstance(source, dict) or not isinstance(source.get("containerId"), str) or not re.fullmatch("[0-9a-f]{64}", source["containerId"]):
+                raise RecoveryEvidenceError("기록된 보관 원본의 정확한 대상 미확인")
+            if source["containerId"] in present:
+                return archived_source(saved, present, runtime, image)["containerId"]
+        elif isinstance(saved.get("forwardArchive"), dict) and saved["forwardArchive"].get("containerId") in present:
+            proof = saved["forwardArchive"]
+            identity = proof["containerId"]
+        else:
+            return ""
+        if saved.get("restoreSource") is not None: return ""
+    if saved.get("restoreSource") is not None:
+        raise RecoveryEvidenceError("존재하는 실패본을 전진 전용 보관본으로 확인하지 못함. 정확한 대상 대조와 승인 후 수동 조치 필요")
     fingerprint, owner = actual_configuration(identity)
     if (identity != saved.get("containerId") or proof.get("imageId") != saved.get("imageId")
             or docker("inspect", "--format", "{{.Image}}", identity) != proof.get("imageId")
@@ -187,11 +248,43 @@ def deployment_layout(journal_path, deployment_id, project):
     return "normal " + project
 
 
+def prepare_archived_forward(audit_path, runtime, image, container, journal_path, deployment_id):
+    saved = read_state(journal_path)
+    audit = read_state(audit_path)
+    source = archived_source(saved, exact_container_inventory(), runtime, image)
+    if (docker("inspect", "--format", "{{.Id}}", container) != source["containerId"]
+            or not audit or audit.get("quiesced") is not False or audit.get("deploymentId") != deployment_id
+            or audit.get("image") != image or audit.get("configurationFingerprint") != database_fingerprint(runtime)
+            or any(audit.get(field) != saved.get(field) for field in ("databaseFingerprint", "configurationFingerprint"))):
+        raise RecoveryEvidenceError("보관 원본 전진의 새 실제 DB 감사 불일치")
+    policy = restart_policy(source["originalPolicy"])
+    created = created_nanos(docker("inspect", "--format", "{{.Created}}", container))
+    confirmed = time.time_ns()
+    if not creation_in_range(created, 0, saved.get("preparedAtNanos")) or confirmed < saved["preparedAtNanos"]:
+        raise RecoveryEvidenceError("보관 원본 생성과 이전 준비 시점 불일치")
+    proof = dict(source, origin="stopped-archive", policy=policy, createdAtNanos=created,
+                 confirmedAtNanos=confirmed, sourceContainerId=source["containerId"])
+    record = dict(saved, containerId=source["containerId"], imageId=source["imageId"], originalPolicy=policy,
+                  lastDeploymentId=deployment_id, preparedAtNanos=confirmed, restoreSource=None,
+                  forwardOnly=True, absent=False, forwardArchive=proof, preparedCurrent=dict(proof),
+                  targetProject=source["owner"].split("/", 1)[0])
+    verify_preparation_scope(record, runtime, image, container)
+    write_state(journal_path, record)
+    print("[deploy] 정지 보관본의 전진 전용 교체입니다. 기존 앱 자동 복귀는 허용하지 않습니다.", file=sys.stderr)
+    return policy
+
+
 def prepare_stopped_forward(audit_path, runtime, image, container, journal_path, deployment_id):
     saved = read_state(journal_path)
     audit = read_state(audit_path)
     fingerprint, owner = actual_configuration(container)
     replacement = saved.get("currentReplacement") if saved else None
+    if (saved and saved.get("forwardOnly") is True and isinstance(saved.get("forwardArchive"), dict)
+            and saved["forwardArchive"].get("containerId") == saved.get("containerId")
+            and (not isinstance(replacement, dict) or replacement.get("containerId") != saved.get("containerId"))):
+        replacement = saved["forwardArchive"]
+        if replacement.get("origin") != "stopped-archive":
+            raise RecoveryEvidenceError("보관본 전진 근거의 출처 미확인")
     if (not saved or saved.get("kind") != "mission-restart-policy" or not audit
             or audit.get("quiesced") is not False or audit.get("deploymentId") != deployment_id or audit.get("image") != image
             or docker("inspect", "--format", "{{.State.Running}} {{.HostConfig.RestartPolicy.Name}}", container) != "false no"
@@ -229,6 +322,10 @@ def prepare_stopped_forward(audit_path, runtime, image, container, journal_path,
 
 def prepare_previous(state, audit_path, runtime, image, previous_runtime, previous_dir, project, container, journal_path, deployment_id):
     saved = read_state(journal_path)
+    if (saved and isinstance(saved.get("restoreSource"), dict)
+            and saved["restoreSource"].get("containerId") == docker("inspect", "--format", "{{.Id}}", container)
+            and docker("inspect", "--format", "{{.Name}}", container).startswith("/oogachaka-app.previous-")):
+        return prepare_archived_forward(audit_path, runtime, image, container, journal_path, deployment_id)
     # 파일이 다시 생겼어도 확인된 복귀 원본이 없는 정지 실패본을 복귀 원본으로 승격하지 않는다.
     if (saved and saved.get("restoreSource") is None
             and docker("inspect", "--format", "{{.State.Running}}", container) == "false"):
