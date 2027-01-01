@@ -323,17 +323,19 @@ final class MissionTimelineSchemaInspection {
 
     private static final class CheckParser {
         // 실측 JDBC의 5C27 구분 기호는 승인된 네 리터럴에만 허용한다. 다른 역슬래시는 지우지 않는다.
-        private static final Pattern TOKEN = Pattern.compile("\\\\'(?:HISTORY|TEXT|PARENT|CHILD)\\\\'|'(?:''|[^'\\\\])*'|>=|<=|<>|!=|[a-zA-Z_][a-zA-Z_0-9]*|[0-9]+|[=><(),]");
+        private static final Pattern TOKEN = Pattern.compile("`[a-zA-Z_][a-zA-Z_0-9]*`|\\\\'(?:HISTORY|TEXT|PARENT|CHILD)\\\\'|'(?:''|[^'\\\\])*'|>=|<=|<>|!=|[a-zA-Z_][a-zA-Z_0-9]*|[0-9]+|[=><(),]");
         private final List<String> tokens = new ArrayList<>();
         private int index;
         CheckParser(String value) {
-            String expression = value.replace("`", "");
+            String expression = value;
             var matcher = TOKEN.matcher(expression);
             int end = 0;
             while (matcher.find()) {
                 if (!expression.substring(end, matcher.start()).isBlank()) throw invalid();
                 String token = matcher.group();
                 end = matcher.end();
+                // 식별자 인용만 벗기고 문자열 리터럴 내부 문자는 그대로 보존한다.
+                if (token.startsWith("`")) token = token.substring(1, token.length() - 1);
                 if (Set.of("_ascii", "_utf8mb4", "_utf8mb3", "_utf8").contains(token.toLowerCase(Locale.ROOT))) continue;
                 if (token.startsWith("\\'")) token = "'" + token.substring(2, token.length() - 2) + "'";
                 tokens.add(token.startsWith("'") ? token : token.toLowerCase(Locale.ROOT));
