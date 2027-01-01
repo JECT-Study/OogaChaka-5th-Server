@@ -27,4 +27,6 @@ API 문서(Swagger)는 앱 실행 후 `/api/swagger-ui/index.html`에서 볼 수
 
 디바이스 등록 API, 알림 추가 방법과 Firebase·Capacitor 준비는 [푸시 알림 가이드](docs/push-notifications.md)를 참고하세요.
 
+미션별 일반 문자 저장·재시도, 인증 이력 통합 조회와 SSE 실시간 수신은 [미션 대화 가이드](docs/mission-text-chat.md)를 참고하세요.
+
 프로필·자녀 생성·미션 인증샷의 파일 업로드와 인증된 이미지 조회는 [이미지 API 가이드](docs/image-upload-api.md)를 참고하세요.

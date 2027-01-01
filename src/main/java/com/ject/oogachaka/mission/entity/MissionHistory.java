@@ -3,8 +3,10 @@ package com.ject.oogachaka.mission.entity;
 import com.ject.oogachaka.global.entity.BaseCreatedEntity;
 import com.ject.oogachaka.global.image.ImageUrls;
 import com.ject.oogachaka.mission.enums.MissionActionType;
+import com.ject.oogachaka.mission.timeline.MissionHistoryTimelineListener;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EntityListeners;
 import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
@@ -23,6 +25,7 @@ import org.hibernate.type.SqlTypes;
 @Getter
 @Entity
 @Table(name = "mission_hist")
+@EntityListeners(MissionHistoryTimelineListener.class)
 @Builder(access = AccessLevel.PRIVATE)
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 @AllArgsConstructor(access = AccessLevel.PRIVATE)
