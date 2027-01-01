@@ -65,10 +65,11 @@ class MissionTimelineFreshInstallTest {
         when(configuration.getClassLoader()).thenReturn(loader);
         when(flyway.info()).thenReturn(information);
         MigrationInfo[] migrations = {
-            migration("13", "V13__add_mission_policy_and_soft_delete.sql", -402479756),
-            migration("13.1", "V13_1__add_mission_condition_version.sql", 633094205),
-            migration("14", "V14__fixture.sql", 1170336307),
-            migration("15", "V15__add_mission_text_timeline.sql", 512318458)
+            MissionMigrationFixtures.resolved(MissionMigrationContract.SEED),
+            MissionMigrationFixtures.resolved(MissionMigrationContract.POLICY),
+            MissionMigrationFixtures.resolved(MissionMigrationContract.CONDITION),
+            MissionMigrationFixtures.resolved(MissionMigrationContract.ACCOUNT),
+            MissionMigrationFixtures.resolved(MissionMigrationContract.TIMELINE)
         };
         when(information.all()).thenReturn(migrations);
         try (var resources = mockStatic(MissionTimelineSchemaInspection.class, CALLS_REAL_METHODS)) {
@@ -78,11 +79,4 @@ class MissionTimelineFreshInstallTest {
         }
     }
 
-    private MigrationInfo migration(String version, String script, int checksum) {
-        var migration = mock(MigrationInfo.class);
-        when(migration.getVersion()).thenReturn(MigrationVersion.fromVersion(version));
-        when(migration.getScript()).thenReturn(script);
-        when(migration.getChecksum()).thenReturn(checksum);
-        return migration;
-    }
 }

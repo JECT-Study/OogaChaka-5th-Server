@@ -282,13 +282,11 @@ class MissionTimelineSchemaInspectionTest {
         org.mockito.Mockito.when(configuration.getClassLoader()).thenReturn(loader);
         var info = org.mockito.Mockito.mock(org.flywaydb.core.api.MigrationInfoService.class);
         org.mockito.Mockito.when(flyway.info()).thenReturn(info);
-        var v13 = org.mockito.Mockito.mock(org.flywaydb.core.api.MigrationInfo.class);
-        var v131 = org.mockito.Mockito.mock(org.flywaydb.core.api.MigrationInfo.class);
-        org.mockito.Mockito.when(v13.getVersion()).thenReturn(org.flywaydb.core.api.MigrationVersion.fromVersion("13"));
-        org.mockito.Mockito.when(v131.getVersion()).thenReturn(org.flywaydb.core.api.MigrationVersion.fromVersion("13.1"));
-        org.mockito.Mockito.when(v13.getScript()).thenReturn("V13__add_mission_policy_and_soft_delete.sql");
-        org.mockito.Mockito.when(v131.getScript()).thenReturn("V13_1__add_mission_condition_version.sql");
-        org.mockito.Mockito.when(info.all()).thenReturn(new org.flywaydb.core.api.MigrationInfo[] {v13, v131});
+        org.mockito.Mockito.when(info.all()).thenReturn(new org.flywaydb.core.api.MigrationInfo[] {
+            MissionMigrationFixtures.resolved(MissionMigrationContract.SEED),
+            MissionMigrationFixtures.resolved(MissionMigrationContract.POLICY),
+            MissionMigrationFixtures.resolved(MissionMigrationContract.CONDITION)
+        });
         return flyway;
     }
 

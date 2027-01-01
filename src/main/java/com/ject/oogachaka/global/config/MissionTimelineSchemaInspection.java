@@ -33,24 +33,26 @@ final class MissionTimelineSchemaInspection {
         boolean resource = approvedResource(readonly.getConfiguration().getClassLoader());
         boolean possible = false, account = false;
         Integer predecessorChecksum = null;
-        Map<String, String> required = new HashMap<>(Map.of("13", "V13__add_mission_policy_and_soft_delete.sql",
-            "13.1", "V13_1__add_mission_condition_version.sql"));
+        Map<String, MissionMigrationContract.Spec> required = new HashMap<>();
+        for (var spec : MissionMigrationContract.PREDECESSORS) required.put(spec.version(), spec);
         for (var migration : readonly.info().all()) {
             if (migration.getVersion() == null) continue;
             var version = migration.getVersion();
             String normalized = version.toString().replace('_', '.');
             if (required.containsKey(normalized)) {
-                if (!required.get(normalized).equals(migration.getScript())) throw invalid();
+                if (!required.get(normalized).matches(migration)) throw invalid();
                 required.remove(normalized);
             }
             if (version.compareTo(MigrationVersion.fromVersion("15")) > 0) throw invalid();
             if (version.compareTo(MigrationVersion.fromVersion("14")) == 0) {
+                if (!MissionMigrationContract.ACCOUNT.matches(migration)) throw invalid();
                 account = true;
                 predecessorChecksum = migration.getChecksum();
             }
             if (version.compareTo(MigrationVersion.fromVersion("15")) == 0) {
                 if (possible || !resource) throw invalid();
                 validateResolvedMigration(migration.getScript(), migration.getChecksum());
+                if (!MissionMigrationContract.TIMELINE.matches(migration)) throw invalid();
                 possible = true;
             }
         }
@@ -68,11 +70,14 @@ final class MissionTimelineSchemaInspection {
             if (tables) throw invalid();
             return new State(false, possible, account, visible);
         }
-        var v13 = applied.get("13");
+        var seed = applied.get("13");
+        var v13 = applied.get("13.0.1");
         var v131 = applied.get("13.1");
         var v14 = applied.get("14");
-        if (!possible || !SCRIPT.equals(current.script()) || v13 == null || v131 == null || v14 == null
-            || !(v13.rank() < v131.rank() && v131.rank() < v14.rank() && v14.rank() < current.rank())) throw invalid();
+        if (!possible || !MissionMigrationContract.TIMELINE.matches(current)
+            || !MissionMigrationContract.SEED.matches(seed) || !MissionMigrationContract.POLICY.matches(v13)
+            || !MissionMigrationContract.CONDITION.matches(v131) || !MissionMigrationContract.ACCOUNT.matches(v14)
+            || !(seed.rank() < v13.rank() && v13.rank() < v131.rank() && v131.rank() < v14.rank() && v14.rank() < current.rank())) throw invalid();
         verifyStructure(connection);
         verifyRecentSnapshot(connection);
         return new State(true, true, account, false);

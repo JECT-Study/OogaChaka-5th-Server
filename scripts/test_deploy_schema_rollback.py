@@ -971,13 +971,13 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         self.assertNotEqual(result.returncode,0);self.assertEqual(len(starts),1)
         root,env=self.fixture(TARGET_MISMATCH='1');_,_,starts=self.deploy(root,env);self.assertEqual(starts,[])
 
-    # V13 단독·부분 DDL·확인 불가와 재시작 정책 해제 실패는 이관용 앱도 기동하지 않는다.
+    # 미션 정책 단독·부분 DDL·확인 불가와 재시작 정책 해제 실패는 이관용 앱도 기동하지 않는다.
     def test_partial_schema_and_restart_policy_failure_block_boot(self):
         for options in [{'DB_STATE':'partial'},{'DB_STATE':'v13-only'},{'POLICY_CHANGE_IGNORED':'1'},{'CONTAINER_OWNER':'legacy/manual','DB_STATE':'partial'}]:
             root,env=self.fixture(**options);result,_,starts=self.deploy(root,env)
             self.assertNotEqual(result.returncode,0);self.assertEqual(starts,[])
 
-    # 누락·미지원·접속 실패와 V13 단독은 정지·정책 변경 전에 차단한다. 프로브 자체 입력 검사는 별도 시험한다.
+    # 누락·미지원·접속 실패와 미션 정책 단독은 정지·정책 변경 전에 차단한다. 프로브 자체 입력 검사는 별도 시험한다.
     def test_read_only_preflight_failure_preserves_existing_app(self):
         cases=[{'RUNTIME':RUNTIME.replace('SPRING_FLYWAY_USER=fixture\n','')},
                {'PROBE_FAILURE':'1'}, {'DB_STATE':'v13-only'}, {'TARGET_MISMATCH':'1'}]
@@ -1261,7 +1261,7 @@ class DeploymentSchemaRollbackTest(unittest.TestCase):
         images=json.loads((root/'container-images.json').read_text())
         self.assertEqual(images[(root/'current-id').read_text()],'sha256:'+hashlib.sha256(env['PREVIOUS_IMAGE'].encode()).hexdigest())
 
-    # V13 이전 DB의 무표식·쓰기 전 실패도 V15 대기 가능성만으로 원래 안전한 복귀를 차단하지 않는다.
+    # 미션 정책 이전 DB의 무표식·쓰기 전 실패도 V15 대기 가능성만으로 원래 안전한 복귀를 차단하지 않는다.
     def test_pre_policy_pending_timeline_copy_failure_keeps_safe_rollback(self):
         root,env=self.fixture(DB_STATE='pre-v13',FAILURE_MODE='before-migration',TIMELINE_POSSIBLE='1',
             ACCOUNT_POSSIBLE='1',TARGET_ACCOUNT_CAPABILITY='withdrawal-v1',

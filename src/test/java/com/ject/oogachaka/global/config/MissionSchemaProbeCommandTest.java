@@ -15,7 +15,7 @@ class MissionSchemaProbeCommandTest {
         assertThat(MissionSchemaProbeCommand.classify(snapshot(false, Set.of(), false, Map.of(), false, false, false, true)))
             .isEqualTo("fresh");
         assertThat(MissionSchemaProbeCommand.classify(snapshot(true, Set.of(), false,
-            Map.of("12", new MissionSchemaProbeCommand.Applied(12, "V12__approved.sql")), false, false, false, true)))
+            Map.of("12", new MissionSchemaProbeCommand.Applied(12, "V12__approved.sql", "approved", "SQL", 1, true)), false, false, false, true)))
             .isEqualTo("pre-v13");
     }
 
@@ -24,8 +24,8 @@ class MissionSchemaProbeCommandTest {
     void 부분_선적용과_확인_불가는_차단한다() {
         assertBlocked(snapshot(true, Set.of("category"), false, Map.of(), false, false, false, true));
         assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true,
-            Map.of("13", v13()), false, false, false, true));
-        assertBlocked(snapshot(true, Set.of(), false, Map.of("14", new MissionSchemaProbeCommand.Applied(14, "V14__other.sql")), false, false, false, true));
+            Map.of("13.0.1", v13()), false, false, false, true));
+        assertBlocked(snapshot(true, Set.of(), false, Map.of("14", new MissionSchemaProbeCommand.Applied(14, "V14__other.sql", "other", "SQL", 1, true)), false, false, false, true));
         assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true, completed(), true, true, false, true));
         assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true, completed(), false, true, false, false));
         assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true, completed(), false, true, true, true));
@@ -43,8 +43,8 @@ class MissionSchemaProbeCommandTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"15", "16"})
     void 미승인_후속_이력은_정상_기존_정책으로_우회하지_못한다(String version) {
         var applied = new java.util.HashMap<>(completed());
-        applied.put("14", new MissionSchemaProbeCommand.Applied(15, "V14__account.sql"));
-        applied.put(version, new MissionSchemaProbeCommand.Applied(16, "V" + version + "__unapproved.sql"));
+        applied.put("14", MissionMigrationFixtures.applied(MissionMigrationContract.ACCOUNT, 17));
+        applied.put(version, new MissionSchemaProbeCommand.Applied(18, "V" + version + "__unapproved.sql", "unapproved", "SQL", 1, true));
         assertBlocked(snapshot(true, MissionSchemaProbeCommand.POLICY_COLUMNS, true,
             applied, false, true, false, true));
     }
@@ -109,12 +109,12 @@ class MissionSchemaProbeCommandTest {
     }
 
     private Map<String, MissionSchemaProbeCommand.Applied> completed() {
-        return Map.of("13", v13(), "13.1", new MissionSchemaProbeCommand.Applied(14,
-            "V13_1__add_mission_condition_version.sql"));
+        return Map.of("13", MissionMigrationFixtures.applied(MissionMigrationContract.SEED, 14),
+            "13.0.1", v13(), "13.1", MissionMigrationFixtures.applied(MissionMigrationContract.CONDITION, 16));
     }
 
     private MissionSchemaProbeCommand.Applied v13() {
-        return new MissionSchemaProbeCommand.Applied(13, "V13__add_mission_policy_and_soft_delete.sql");
+        return MissionMigrationFixtures.applied(MissionMigrationContract.POLICY, 15);
     }
 
     private void assertBlocked(MissionSchemaProbeCommand.Snapshot snapshot) {

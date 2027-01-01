@@ -19,7 +19,7 @@ public final class MissionSchemaProbeCommand {
     static final Set<String> POLICY_COLUMNS = Set.of("category", "difficulty", "assigned_parent_id",
         "first_completion_requested_at", "deleted_at");
 
-    record Applied(int rank, String script) { }
+    record Applied(int rank, String script, String description, String type, Integer checksum, boolean success) { }
     record Snapshot(boolean mission, boolean otherTables, Set<String> policyColumns, boolean policyIndex,
                     Map<String, Applied> applied, boolean failed, boolean versionColumn,
                     boolean validVersionColumn, boolean invalidValues, boolean checksumsValid) { }
@@ -113,7 +113,7 @@ public final class MissionSchemaProbeCommand {
         String timelineCapability = MissionTimelineCapabilityProbe.inspect(configuration.getClassLoader());
         verifyResources(flyway);
         if (!org.flywaydb.core.api.MigrationVersion.LATEST.equals(flyway.getConfiguration().getTarget())
-            || flyway.getConfiguration().isOutOfOrder()) throw new IllegalStateException("연속 이관 설정 필요");
+            || flyway.getConfiguration().isOutOfOrder() || flyway.getConfiguration().isBaselineOnMigrate()) throw new IllegalStateException("연속 이관 설정 필요");
         Snapshot snapshot = snapshot(migration, false);
         // pending만 제외하는 읽기 전용 검증 사본이다. 실제 migrate 설정은 변경하지 않는다.
         boolean checksums = readOnlyFlyway(flyway).validateWithResult().validationSuccessful;
@@ -206,9 +206,10 @@ public final class MissionSchemaProbeCommand {
     }
 
     private static void verifyResources(Flyway flyway) throws Exception {
-        Map<String, String> expected = Map.of(
-            "db/migration/V13__add_mission_policy_and_soft_delete.sql", "d8f7946228f392a1e3c96f4c6bbf3144491a4bb9830f8d86b78650331629b894",
-            "db/migration/V13_1__add_mission_condition_version.sql", "eb16b9da6983f1f1941b1c4efe45497f0d033f25f533f0717aa52e31ca7fd3a5");
+        Map<String, String> expected = new HashMap<>();
+        for (var spec : MissionMigrationContract.PREDECESSORS) {
+            expected.put("db/migration/" + spec.script(), spec.sha256());
+        }
         for (var entry : expected.entrySet()) {
             try (var stream = flyway.getConfiguration().getClassLoader().getResourceAsStream(entry.getKey())) {
                 if (stream == null || !entry.getValue().equals(HexFormat.of().formatHex(
@@ -250,12 +251,13 @@ public final class MissionSchemaProbeCommand {
                 while (rows.next()) tables.add(rows.getString(1));
             }
             if (tables.contains("flyway_schema_history")) {
-                try (var rows = statement.executeQuery("SELECT installed_rank,version,script,success FROM flyway_schema_history")) {
+                try (var rows = statement.executeQuery("SELECT installed_rank,version,script,description,type,checksum,success FROM flyway_schema_history")) {
                     while (rows.next()) {
-                        if (!rows.getBoolean(4)) failed = true;
+                        if (!rows.getBoolean(7)) failed = true;
                         if (rows.getString(2) == null) continue;
                         String value = rows.getString(2).replace('_', '.');
-                        if (applied.put(value, new Applied(rows.getInt(1), rows.getString(3))) != null) failed = true;
+                        if (applied.put(value, new Applied(rows.getInt(1), rows.getString(3), rows.getString(4), rows.getString(5),
+                            rows.getObject(6) == null ? null : rows.getInt(6), rows.getBoolean(7))) != null) failed = true;
                     }
                 }
             } else if (!tables.isEmpty()) failed = true;
@@ -304,22 +306,30 @@ public final class MissionSchemaProbeCommand {
     }
 
     static String classify(Snapshot state) {
-        if (state.failed() || !state.checksumsValid()) throw new IllegalStateException("이관 기록 미확인");
+        if (state.failed() || !state.checksumsValid()
+            || state.applied().values().stream().anyMatch(row -> !row.success() || row.rank() <= 0)) throw new IllegalStateException("이관 기록 미확인");
         for (String version : state.applied().keySet()) {
             if (compare(version, "14") > 0) throw new IllegalStateException("후속 이관 미확인");
         }
-        Applied v13 = state.applied().get("13"), v131 = state.applied().get("13.1"), v14 = state.applied().get("14");
+        var seed = state.applied().get(MissionMigrationContract.SEED.version());
+        var policy = state.applied().get(MissionMigrationContract.POLICY.version());
+        var condition = state.applied().get(MissionMigrationContract.CONDITION.version());
+        var account = state.applied().get("14");
+        // 소품 13 성공은 미션 정책 적용 전이다. 다른 13 이력은 그 자리에 대신 올 수 없다.
+        if (seed != null && !MissionMigrationContract.SEED.matches(seed)) throw new IllegalStateException("소품 이관 원본 미확인");
         boolean anyPolicy = !state.policyColumns().isEmpty() || state.policyIndex() || state.versionColumn();
-        if (!anyPolicy && v13 == null && v131 == null && v14 == null) {
+        if (!anyPolicy && policy == null && condition == null && account == null) {
             if (!state.mission() && !state.otherTables() && state.applied().isEmpty()) return "fresh";
             if (state.mission() && !state.applied().isEmpty()
-                && state.applied().keySet().stream().allMatch(v -> compare(v, "12") <= 0)) return "pre-v13";
+                && state.applied().keySet().stream().allMatch(v -> compare(v, "12") <= 0 || v.equals("13"))) return "pre-v13";
         }
-        if (v13 != null && v131 != null && state.mission() && state.policyColumns().equals(POLICY_COLUMNS)
-            && state.policyIndex() && state.validVersionColumn() && !state.invalidValues()
-            && v13.script().equals("V13__add_mission_policy_and_soft_delete.sql")
-            && v131.script().equals("V13_1__add_mission_condition_version.sql")
-            && v13.rank() < v131.rank() && (v14 == null || v131.rank() < v14.rank())) return "complete";
+        if (MissionMigrationContract.SEED.matches(seed) && MissionMigrationContract.POLICY.matches(policy)
+            && MissionMigrationContract.CONDITION.matches(condition) && state.mission()
+            && state.policyColumns().equals(POLICY_COLUMNS) && state.policyIndex() && state.validVersionColumn()
+            && !state.invalidValues() && seed.rank() < policy.rank() && policy.rank() < condition.rank()
+            && (account == null || (MissionMigrationContract.ACCOUNT.matches(account) && condition.rank() < account.rank()))
+            && state.applied().keySet().stream().allMatch(v -> compare(v, "12") <= 0
+                || java.util.Set.of("13", "13.0.1", "13.1", "14").contains(v))) return "complete";
         throw new IllegalStateException("부분 이관 또는 독립 선적용");
     }
 
