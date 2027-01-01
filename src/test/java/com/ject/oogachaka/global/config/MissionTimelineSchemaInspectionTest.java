@@ -282,11 +282,13 @@ class MissionTimelineSchemaInspectionTest {
         org.mockito.Mockito.when(configuration.getClassLoader()).thenReturn(loader);
         var info = org.mockito.Mockito.mock(org.flywaydb.core.api.MigrationInfoService.class);
         org.mockito.Mockito.when(flyway.info()).thenReturn(info);
-        org.mockito.Mockito.when(info.all()).thenReturn(new org.flywaydb.core.api.MigrationInfo[] {
+        // 다른 모의의 설정을 마친 뒤 반환값을 연결해 검사 본문까지 도달한다.
+        var required = new org.flywaydb.core.api.MigrationInfo[] {
             MissionMigrationFixtures.resolved(MissionMigrationContract.SEED),
             MissionMigrationFixtures.resolved(MissionMigrationContract.POLICY),
             MissionMigrationFixtures.resolved(MissionMigrationContract.CONDITION)
-        });
+        };
+        org.mockito.Mockito.when(info.all()).thenReturn(required);
         return flyway;
     }
 
