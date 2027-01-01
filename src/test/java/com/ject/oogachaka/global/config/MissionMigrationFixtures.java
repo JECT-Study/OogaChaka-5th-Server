@@ -5,7 +5,7 @@ import static org.mockito.Mockito.when;
 
 import org.flywaydb.core.api.MigrationInfo;
 import org.flywaydb.core.api.MigrationVersion;
-import org.flywaydb.core.extensibility.CoreMigrationType;
+import org.flywaydb.core.api.CoreMigrationType;
 
 final class MissionMigrationFixtures {
     private MissionMigrationFixtures() { }
