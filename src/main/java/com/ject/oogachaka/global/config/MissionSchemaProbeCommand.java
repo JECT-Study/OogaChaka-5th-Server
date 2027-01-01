@@ -113,8 +113,8 @@ public final class MissionSchemaProbeCommand {
         String timelineCapability = MissionTimelineCapabilityProbe.inspect(configuration.getClassLoader());
         verifyResources(flyway);
         if (!org.flywaydb.core.api.MigrationVersion.LATEST.equals(flyway.getConfiguration().getTarget())
-            || flyway.getConfiguration().isOutOfOrder() || flyway.getConfiguration().isBaselineOnMigrate()) throw new IllegalStateException("연속 이관 설정 필요");
-        Snapshot snapshot = snapshot(migration, false);
+            || flyway.getConfiguration().isOutOfOrder()) throw new IllegalStateException("연속 이관 설정 필요");
+        Snapshot snapshot = snapshot(migration, false, database);
         // pending만 제외하는 읽기 전용 검증 사본이다. 실제 migrate 설정은 변경하지 않는다.
         boolean checksums = readOnlyFlyway(flyway).validateWithResult().validationSuccessful;
         var timeline = MissionTimelineSchemaInspection.inspect(migration, readOnlyFlyway(flyway), snapshot.applied(), timelineCapability);
@@ -240,7 +240,7 @@ public final class MissionSchemaProbeCommand {
         }
     }
 
-    private static Snapshot snapshot(Connection connection, boolean checksums) throws SQLException {
+    private static Snapshot snapshot(Connection connection, boolean checksums, String database) throws SQLException {
         Set<String> tables = new HashSet<>();
         Set<String> columns = new HashSet<>();
         Map<String, Applied> applied = new HashMap<>();
@@ -260,7 +260,10 @@ public final class MissionSchemaProbeCommand {
                             rows.getObject(6) == null ? null : rows.getInt(6), rows.getBoolean(7))) != null) failed = true;
                     }
                 }
-            } else if (!tables.isEmpty()) failed = true;
+            } else {
+                if (!tables.isEmpty()) throw new IllegalStateException("Unversioned schema objects");
+                MissionSchemaEmptyInspection.requireEmpty(connection, database);
+            }
             if (tables.contains("mission")) {
                 try (var rows = statement.executeQuery("SELECT column_name,data_type,is_nullable,column_default,character_maximum_length,datetime_precision FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='mission'")) {
                     while (rows.next()) {
