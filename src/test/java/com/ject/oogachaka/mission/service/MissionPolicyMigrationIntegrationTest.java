@@ -9,7 +9,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
-/** 격리된 MySQL에 V11까지의 과거 행을 넣은 뒤 소품 13 뒤 미션 13.0.1과 13.1을 연속 적용해 기본 버전 0·금액·담당 부모·인증 이력의 이관 경계를 검증한다. */
+/** 격리된 MySQL의 V11 표본에서 미션 13.0.1과 13.1 SQL의 데이터 보존을 검사한다. 소품 13이 없는 단독 SQL 회귀이며 결합 기동 검사와 구분한다. */
 @Testcontainers(disabledWithoutDocker = true)
 class MissionPolicyMigrationIntegrationTest {
     @Container
