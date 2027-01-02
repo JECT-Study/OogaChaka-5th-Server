@@ -26,6 +26,10 @@ import com.ject.oogachaka.mission.dto.MissionCompletionRequest;
 import com.ject.oogachaka.mission.dto.MissionCompletionUploadRequest;
 import com.ject.oogachaka.mission.dto.MissionCreateRequest;
 import com.ject.oogachaka.mission.dto.MissionDecisionRequest;
+import com.ject.oogachaka.mission.dto.MissionUpdateRequest;
+import com.ject.oogachaka.mission.dto.MissionSearchRequest;
+import com.ject.oogachaka.mission.enums.MissionCategory;
+import com.ject.oogachaka.mission.enums.MissionDifficulty;
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionActionType;
@@ -53,6 +57,7 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -208,7 +213,7 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
     @Test
     void 등록_결정은_보상을_지급하지_않는다() {
         FamilyIds family = family(100, true);
-        var request = new MissionCreateRequest("책 읽기", null, LocalDate.now().plusDays(1), 30L, null);
+        var request = new MissionCreateRequest("책 읽기", null, LocalDate.now().plusDays(1), 100L, null);
         Long approved = missionService.createMission(family.child(), request).missionId();
         Long rejected = missionService.createMission(family.child(), request).missionId();
 
@@ -454,9 +459,306 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
         return family;
     }
 
+    // 실제 미션 잠금을 먼저 잡은 쪽을 바꾸어 삭제와 첫 사진 인증의 양방향 결과·사진·원장을 검증한다.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 삭제와_첫_인증_경합은_선행_작업을_보호한다(boolean deleteFirst) throws Exception {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 37);
+        byte[] bytes = getClass().getResourceAsStream("/images/small.png").readAllBytes();
+        Runnable proof = () -> missionService.requestCompletion(family.child(), id,
+            new MissionCompletionUploadRequest("인증"), new MockMultipartFile("file", "proof.png", "image/png", bytes));
+        Runnable delete = () -> missionService.deleteMission(family.parent(), id);
+        Throwable failure = runInLockOrder(deleteFirst ? delete : proof, deleteFirst ? proof : delete);
+        assertThat(failure).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getErrorCode()).isEqualTo(deleteFirst ? ErrorCode.MISSION_NOT_FOUND : ErrorCode.MISSION_INVALID_STATUS));
+        if (deleteFirst) {
+            assertThat(missionRepository.findById(id)).isEmpty();
+            assertThat(histories(id)).extracting(MissionHistory::getActionType).containsExactly(MissionActionType.CREATED);
+            assertError(() -> missionService.getMission(family.parent(), id), ErrorCode.MISSION_NOT_FOUND);
+        } else {
+            MissionHistory request = histories(id).get(1);
+            assertThat(request.getImageId()).isNotNull();
+            assertThat(imageService.getImage(family.parent(), request.getImageId()).content()).containsExactly(bytes);
+            missionService.decideCompletion(family.parent(), id, APPROVAL);
+            assertRewarded(family, id, 37, 37, expProperties.getExpPerMissionMin());
+        }
+    }
+
+    // 수정이 먼저면 옛 조건 인증을 거절하고 재조회 후 수락하며, 인증이 먼저면 수정을 거절해 약속을 보존한다.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 수정과_첫_인증_경합은_인증_대상_보상을_고정한다(boolean updateFirst) throws Exception {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 37);
+        Runnable update = () -> missionService.updateMission(family.parent(), id,
+            new MissionUpdateRequest("수정", null, null, MissionCategory.READING, MissionDifficulty.MEDIUM, null));
+        MissionCompletionRequest prepared = new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), 0L);
+        Runnable proof = () -> missionService.requestCompletion(family.child(), id, prepared);
+        Throwable failure = runInLockOrder(updateFirst ? update : proof, updateFirst ? proof : update);
+        assertThat(failure).isInstanceOfSatisfying(BusinessException.class, exception ->
+            assertThat(exception.getErrorCode()).isEqualTo(updateFirst
+                ? ErrorCode.MISSION_CONDITIONS_CHANGED : ErrorCode.MISSION_INVALID_STATUS));
+        if (updateFirst) {
+            assertThat(committedMission(id).getStatus()).isEqualTo(MissionStatus.TODO);
+            assertThat(histories(id)).hasSize(1);
+            long refreshed = missionService.getMission(family.child(), id).conditionVersion();
+            missionService.requestCompletion(family.child(), id,
+                new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), refreshed));
+        }
+        missionService.decideCompletion(family.parent(), id, APPROVAL);
+        long expected = updateFirst ? 300 : 37;
+        assertRewarded(family, id, expected, expected, expProperties.getExpPerMissionMin());
+        assertThat(histories(id)).filteredOn(history -> history.getActionType() == MissionActionType.COMPLETION_REQUESTED).hasSize(1);
+    }
+
+    // 완료 승인과 수정·삭제가 동시에 실행되어도 첫 인증 이후 변경은 거절되고 보상·사진·이력은 한 번만 유지된다.
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void 승인과_변경_경합에서_보상과_인증을_보존한다(boolean deleting) throws Exception {
+        FamilyIds family = family(0, true);
+        Long id = verification(family, 37);
+        List<Throwable> failures = concurrently(
+            () -> missionService.decideCompletion(family.parent(), id, APPROVAL),
+            () -> {
+                if (deleting) missionService.deleteMission(family.parent(), id);
+                else missionService.updateMission(family.parent(), id,
+                    new MissionUpdateRequest("조작", null, null, null, MissionDifficulty.HIGH, null));
+                return null;
+            });
+        assertThat(failures.get(0)).isNull();
+        assertThat(failures.get(1)).isInstanceOfSatisfying(BusinessException.class,
+            exception -> assertThat(exception.getErrorCode()).isEqualTo(ErrorCode.MISSION_INVALID_STATUS));
+        assertRewarded(family, id, 37, 37, expProperties.getExpPerMissionMin());
+        assertThat(histories(id).get(1).getImageUrl()).isEqualTo(PROOF.imageUrl());
+        assertError(() -> missionService.decideCompletion(family.otherParent(), id, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
+        assertThat(approvalCount(id)).isEqualTo(1);
+    }
+
+    // 자녀 제안을 승인한 담당 부모만 삭제하며 삭제 뒤 모든 현행 조회·요청·요약·마감·지연 알림에서 제외된다.
+    @Test
+    void 삭제_후_목록과_요약_요청_알림에_노출하지_않는다() {
+        FamilyIds family = family(0, true);
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        Long id = missionService.createMission(family.child(),
+            new MissionCreateRequest("제안", null, today, 100L, null)).missionId();
+        missionService.decideRegistration(family.parent(), id, APPROVAL);
+        assertError(() -> missionService.deleteMission(family.otherParent(), id), ErrorCode.FORBIDDEN);
+        missionService.deleteMission(family.parent(), id);
+
+        assertThat(missionService.listMissions(family.parent(), new MissionSearchRequest(today, null), null)).isEmpty();
+        assertThat(missionService.getMissionSummary(family.parent(), new MissionSearchRequest(today, null), null).total()).isZero();
+        assertThat(missionService.listRegistrationRequests(family.parent(), new MissionSearchRequest(null, null))).isEmpty();
+        assertThat(missionService.listCompletionRequests(family.parent(), new MissionSearchRequest(null, null))).isEmpty();
+        assertThat(missionService.listMissionsDueToday()).noneMatch(mission -> mission.getId().equals(id));
+        assertThat(missionService.findNotificationTarget(id, false)).isEmpty();
+        assertThat(missionService.findNotificationTarget(id, true)).isEmpty();
+        assertError(() -> missionService.getMission(family.parent(), id), ErrorCode.MISSION_NOT_FOUND);
+        assertError(() -> missionService.listMissionHistories(family.parent(), id), ErrorCode.MISSION_NOT_FOUND);
+        assertError(() -> missionService.requestCompletion(family.child(), id, PROOF), ErrorCode.MISSION_NOT_FOUND);
+        assertError(() -> missionService.deleteMission(family.parent(), id), ErrorCode.MISSION_NOT_FOUND);
+        assertThat(histories(id)).hasSize(2);
+        assertThat(committedPoint(family.child())).isZero();
+        assertThat(pointHistories(family.child())).isEmpty();
+        assertThat(character(family).getExp()).isZero();
+    }
+
+    // 기존 0점 미션의 제목·분류 수정 뒤 승인해도 금액은 바뀌지 않고 원장 없이 경험치만 한 번 지급한다.
+    @Test
+    void 기존_영점_수정은_경험치만_지급하는_규칙을_보존한다() {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 0);
+        missionService.updateMission(family.parent(), id,
+            new MissionUpdateRequest("분류만 변경", null, null, MissionCategory.HOBBY, null, 0L));
+        missionService.requestCompletion(family.child(), id,
+            new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), 1L));
+        missionService.decideCompletion(family.parent(), id, APPROVAL);
+        assertError(() -> missionService.decideCompletion(family.parent(), id, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
+        assertThat(committedMission(id).getRewardPoint()).isZero();
+        assertThat(committedMission(id).getDifficulty()).isNull();
+        assertThat(pointHistories(family.child())).isEmpty();
+        assertThat(character(family).getExp()).isEqualTo(expProperties.getExpPerMissionMin());
+    }
+
+    // 기존 미결 비표준 제안은 재제안·승인에서 원액을 유지하며 부모가 난이도를 실제 변경할 때만 새 금액으로 확정한다.
+    @Test
+    void 기존_미결_제안의_금액과_부모_확정을_보존한다() {
+        FamilyIds family = family(0, true);
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Seoul"));
+        Long familyId = familyMemberRepository.findByUserId(family.parent()).orElseThrow().getFamilyId();
+        Long id = newTransaction().execute(status -> missionRepository.save(Mission.propose(familyId, family.child(),
+            "과거 제안", null, today, today.plusDays(1), 37)).getId());
+        missionService.decideRegistration(family.parent(), id, REJECTION);
+        missionService.resubmitRegistration(family.child(), id,
+            new MissionCreateRequest("재제안", null, today.plusDays(1), 37L, null));
+        assertThat(committedMission(id).getRewardPoint()).isEqualTo(37);
+        missionService.decideRegistration(family.parent(), id, APPROVAL);
+        assertThat(committedMission(id).getRewardPoint()).isEqualTo(37);
+        assertThat(committedMission(id).getDifficulty()).isNull();
+        missionService.updateMission(family.parent(), id,
+            new MissionUpdateRequest(null, null, null, null, MissionDifficulty.HIGH, null));
+        assertThat(committedMission(id).getRewardPoint()).isEqualTo(500);
+        assertThat(pointHistories(family.child())).isEmpty();
+    }
+
+    private Throwable runInLockOrder(Runnable first, Runnable second) throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        Future<?> future = newTransaction().execute(status -> {
+            first.run();
+            Future<?> result = executor.submit(() -> {
+                started.countDown();
+                second.run();
+            });
+            try {
+                assertThat(started.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+                // 선행 트랜잭션이 커밋되기 전 후행 요청이 실제로 대기해야 하며 조기 성공·실패 모두 회귀다.
+                assertThatThrownBy(() -> result.get(200, TimeUnit.MILLISECONDS))
+                    .isInstanceOf(java.util.concurrent.TimeoutException.class);
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(exception);
+            }
+            return result;
+        });
+        try {
+            future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            return null;
+        } catch (ExecutionException exception) {
+            return exception.getCause();
+        }
+    }
+
+    // 과거 이관 등으로 삭제 표식과 인증 사진이 함께 있는 행도 원본 사진과 이력은 남기고 네이티브 이미지 권한 조회에서 제외한다.
+    @Test
+    void 삭제_표식이_있는_과거_사진은_이미지_권한_조회에서도_제외한다() throws Exception {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 100);
+        byte[] bytes = getClass().getResourceAsStream("/images/small.png").readAllBytes();
+        missionService.requestCompletion(family.child(), id, new MissionCompletionUploadRequest("사진"),
+            new MockMultipartFile("file", "proof.png", "image/png", bytes));
+        String imageId = histories(id).get(1).getImageId();
+        new org.springframework.jdbc.core.JdbcTemplate(dataSource)
+            .update("UPDATE mission SET deleted_at = NOW() WHERE id = ?", id);
+        assertError(() -> imageService.getImage(family.parent(), imageId), ErrorCode.RESOURCE_NOT_FOUND);
+        assertError(() -> imageService.getImage(family.child(), imageId), ErrorCode.RESOURCE_NOT_FOUND);
+        assertThat(histories(id).get(1).getImageId()).isEqualTo(imageId);
+    }
+
+    // 전송 판단 뒤 삭제되면 이미 반환한 데이터는 남지만 삭제 커밋 이후의 이벤트·마감 판단에서는 모두 제외된다.
+    @Test
+    void 삭제_전후_알림_판단_경계를_구분한다() {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 100);
+        missionService.updateMission(family.parent(), id, new MissionUpdateRequest(null, null,
+            LocalDate.now(ZoneId.of("Asia/Seoul")), null, null, null));
+        var target = missionService.findNotificationTarget(id, true).orElseThrow();
+        missionService.deleteMission(family.parent(), id);
+        assertThat(target.missionId()).isEqualTo(id);
+        assertThat(missionService.findNotificationTarget(id, true)).isEmpty();
+        assertThat(missionService.findNotificationTarget(id, false)).isEmpty();
+        assertThat(missionRepository.findById(id)).isEmpty();
+    }
+
+    // 알림 데이터를 반환한 뒤 가짜 전송이 멈춰 있어도 트랜잭션·연결을 점유하지 않고 다른 연결의 자녀 인증이 먼저 완료된다.
+    @Test
+    void 알림_조회_후_연결을_반환해_지연_전송이_인증을_막지_않는다() throws Exception {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 100);
+        CountDownLatch sending = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Future<?> notification = executor.submit(() -> {
+            assertThat(missionService.findNotificationTarget(id, false)).isPresent();
+            assertThat(org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+            sending.countDown();
+            try {
+                assertThat(release.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            } catch (InterruptedException exception) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(exception);
+            }
+        });
+        try {
+            assertThat(sending.await(TIMEOUT_SECONDS, TimeUnit.SECONDS)).isTrue();
+            assertThat(dataSource.unwrap(com.zaxxer.hikari.HikariDataSource.class).getHikariPoolMXBean().getActiveConnections()).isZero();
+            executor.submit(() -> missionService.requestCompletion(family.child(), id, PROOF))
+                .get(2, TimeUnit.SECONDS);
+            assertThat(notification.isDone()).isFalse();
+            assertThat(committedMission(id).getStatus()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
+        } finally {
+            release.countDown();
+            notification.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        }
+    }
+
+    // 자녀가 하 난이도로 제안해도 승인 부모가 상으로 확정하면 저장된 500점만 완료 승인 때 한 번 지급한다.
+    @Test
+    void 부모가_제안_난이도를_확정하고_완료에만_지급한다() {
+        FamilyIds family = family(0, true);
+        Long id = missionService.createMission(family.child(), new MissionCreateRequest("제안", null,
+            LocalDate.now(ZoneId.of("Asia/Seoul")).plusDays(1), null, null, MissionCategory.READING,
+            MissionDifficulty.LOW)).missionId();
+        missionService.decideRegistration(family.parent(), id, new MissionDecisionRequest(true, null, MissionDifficulty.HIGH));
+        assertThat(committedMission(id).getRewardPoint()).isEqualTo(500);
+        assertThat(committedMission(id).getCategory()).isEqualTo(MissionCategory.READING);
+        assertThat(committedMission(id).getAssignedParentId()).isEqualTo(family.parent());
+        assertThat(pointHistories(family.child())).isEmpty();
+        missionService.requestCompletion(family.child(), id,
+            new MissionCompletionRequest(PROOF.imageUrl(), PROOF.message(), 1L));
+        missionService.decideCompletion(family.parent(), id, APPROVAL);
+        assertRewarded(family, id, 500, 500, expProperties.getExpPerMissionMin());
+        assertError(() -> missionService.decideCompletion(family.parent(), id, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
+    }
+
+    // 실제 DB에서 두 인증 경로의 옛 버전·누락 거절이 사진·이력·잔액을 보존하고 최신 재시도만 수락되는지 확인한다.
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void 조건_충돌은_사진을_남기지_않고_재확인_후_재도전한다(boolean upload) throws Exception {
+        FamilyIds family = family(0, true);
+        Long id = todo(family, 37);
+        byte[] bytes = getClass().getResourceAsStream("/images/small.png").readAllBytes();
+        var file = new MockMultipartFile("file", "proof.png", "image/png", bytes);
+        missionService.updateMission(family.parent(), id, new MissionUpdateRequest("새 조건", null, null, null, null, null));
+        var jdbc = new org.springframework.jdbc.core.JdbcTemplate(dataSource);
+        Long photos = jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class);
+        java.util.function.Consumer<Long> submit = version -> {
+            if (upload) missionService.requestCompletion(family.child(), id,
+                new MissionCompletionUploadRequest("인증", version), file);
+            else missionService.requestCompletion(family.child(), id,
+                new MissionCompletionRequest(PROOF.imageUrl(), "인증", version));
+        };
+        for (Long stale : java.util.Arrays.asList(null, 0L)) {
+            assertError(() -> submit.accept(stale), ErrorCode.MISSION_CONDITIONS_CHANGED);
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class)).isEqualTo(photos);
+        assertThat(histories(id)).hasSize(1);
+        assertThat(committedMission(id).getStatus()).isEqualTo(MissionStatus.TODO);
+        assertThat(pointHistories(family.child())).isEmpty();
+        assertThat(committedPoint(family.child())).isZero();
+        assertThat(character(family).getExp()).isZero();
+        long refreshed = missionService.getMission(family.child(), id).conditionVersion();
+        submit.accept(refreshed);
+        missionService.decideCompletion(family.parent(), id, REJECTION);
+        int historyCount = histories(id).size();
+        Long retainedPhotos = jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class);
+        assertError(() -> submit.accept(0L), ErrorCode.MISSION_CONDITIONS_CHANGED);
+        assertThat(histories(id)).hasSize(historyCount);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM image_file", Long.class)).isEqualTo(retainedPhotos);
+        submit.accept(refreshed);
+        missionService.decideCompletion(family.parent(), id, APPROVAL);
+        assertRewarded(family, id, 37, 37, expProperties.getExpPerMissionMin());
+        assertError(() -> missionService.decideCompletion(family.parent(), id, APPROVAL), ErrorCode.MISSION_INVALID_STATUS);
+        assertThat(approvalCount(id)).isEqualTo(1);
+    }
+
     private Long todo(FamilyIds family, long reward) {
-        return missionService.createMission(family.parent(),
-            new MissionCreateRequest("책 읽기", null, LocalDate.now().plusDays(1), reward, family.child())).missionId();
+        // 신규 입력 검증과 구분하여 기존 0점·비표준 약속 금액의 지급 회귀를 실제 DB에 준비한다.
+        return newTransaction().execute(status -> {
+            Long familyId = familyMemberRepository.findByUserId(family.parent()).orElseThrow().getFamilyId();
+            Mission mission = missionRepository.save(Mission.create(familyId, family.parent(), family.child(),
+                "책 읽기", null, LocalDate.now(), LocalDate.now().plusDays(1), reward));
+            historyRepository.save(MissionHistory.create(mission.getId(), family.parent(), MissionActionType.CREATED, null, null));
+            return mission.getId();
+        });
     }
 
     private Long verification(FamilyIds family, long reward) {

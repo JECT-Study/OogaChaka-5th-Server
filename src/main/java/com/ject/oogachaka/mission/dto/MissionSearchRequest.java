@@ -8,7 +8,7 @@ import java.util.List;
 
 /** 미션 목록의 조회 조건. */
 public record MissionSearchRequest(
-    @Schema(description = "기간(시작일~종료일)에 이 날짜가 들어가는 미션만 조회", example = "2026-11-22") LocalDate date,
+    @Schema(description = "선택 조회 날짜. 생략하면 기간 제한 없이, 지정하면 시작일~종료일에 포함되는 미션만 조회", example = "2026-11-22") LocalDate date,
     @Schema(description = "이 상태의 미션만 조회. 여러 개를 보낼 수 있다", example = "[\"VERIFICATION_REQUESTED\"]")
     List<MissionStatus> statuses) {
 

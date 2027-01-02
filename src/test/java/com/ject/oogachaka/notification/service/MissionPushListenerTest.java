@@ -2,16 +2,22 @@ package com.ject.oogachaka.notification.service;
 
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.mission.enums.MissionActionType;
 import com.ject.oogachaka.mission.event.MissionEvent;
+import com.ject.oogachaka.mission.service.MissionService;
+import com.ject.oogachaka.mission.dto.MissionNotificationTarget;
+import java.util.Optional;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -32,6 +38,16 @@ class MissionPushListenerTest {
 
     @Mock
     private PushService pushService;
+
+    @Mock private MissionService missionService;
+
+    @BeforeEach
+    void allowActiveNotification() {
+        when(missionService.findNotificationTarget(any(), eq(false))).thenAnswer(invocation -> {
+            Long id = invocation.getArgument(0);
+            return Optional.of(new MissionNotificationTarget(id, FAMILY, CHILD, id.equals(10L) ? "책 읽기" : "방 정리"));
+        });
+    }
 
     @InjectMocks
     private MissionPushListener listener;

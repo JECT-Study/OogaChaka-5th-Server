@@ -14,6 +14,8 @@ public interface MissionHistoryRepository extends JpaRepository<MissionHistory, 
 
     List<MissionHistory> findAllByMissionIdOrderByIdAsc(Long missionId);
 
+    boolean existsByMissionIdAndActionTypeIn(Long missionId, Collection<MissionActionType> actionTypes);
+
     // 지정한 행동 이력이 한 번이라도 있는 미션을 그 행동의 마지막 이력 ID 내림차순으로 찾는다.
     // 미션의 최종 행동이 지정한 행동이어야 하는 것은 아니다. date가 null이면 기간 조건을 적용하지 않는다.
     @Query("""

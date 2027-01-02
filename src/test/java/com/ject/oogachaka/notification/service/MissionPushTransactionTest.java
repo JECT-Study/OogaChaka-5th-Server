@@ -4,9 +4,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 
 import com.ject.oogachaka.mission.enums.MissionActionType;
 import com.ject.oogachaka.mission.event.MissionEvent;
+import com.ject.oogachaka.mission.service.MissionService;
+import com.ject.oogachaka.mission.dto.MissionNotificationTarget;
+import java.util.Optional;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.user.entity.User;
 import com.ject.oogachaka.user.service.UserService;
@@ -97,7 +102,10 @@ class MissionPushTransactionTest {
 
         @Bean
         MissionPushListener listener(UserService userService, FamilyService familyService, PushService service) {
-            return new MissionPushListener(userService, familyService, service);
+            MissionService missions = mock(MissionService.class);
+            when(missions.findNotificationTarget(any(), eq(false))).thenAnswer(invocation ->
+                Optional.of(new MissionNotificationTarget(invocation.getArgument(0), 5L, 3L, "책 읽기")));
+            return new MissionPushListener(userService, familyService, service, missions);
         }
 
         @Bean

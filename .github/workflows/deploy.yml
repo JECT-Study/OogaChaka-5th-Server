@@ -17,7 +17,7 @@ jobs:
   ci:
     name: Test and build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - uses: actions/checkout@v4
@@ -34,6 +34,7 @@ jobs:
           bash -n post-deploy.sh
           python3 scripts/test_image_cleanup.py
           python3 scripts/test_post_deploy.py
+          python3 scripts/test_deploy_schema_rollback.py
 
       - name: Test and build executable JAR
         run: bash ./gradlew --no-daemon clean test bootJar
@@ -138,7 +139,7 @@ jobs:
           KEY: ${{ steps.addresses.outputs.key }}
         run: |
           set -euo pipefail
-          tar -czf "$RUNNER_TEMP/app.tar.gz" docker-compose.yml deploy.sh cleanup-app-images.sh post-deploy.sh
+          tar -czf "$RUNNER_TEMP/app.tar.gz" docker-compose.yml deploy.sh deployment-schema-guard.py cleanup-app-images.sh post-deploy.sh
           aws s3 cp "$RUNNER_TEMP/app.tar.gz" "s3://$BUCKET/$KEY" \
             --sse AES256 --only-show-errors
 

@@ -17,9 +17,13 @@ import com.ject.oogachaka.mission.dto.MissionHistoryResponse;
 import com.ject.oogachaka.mission.dto.MissionResponse;
 import com.ject.oogachaka.mission.dto.MissionSearchRequest;
 import com.ject.oogachaka.mission.dto.MissionSummaryResponse;
+import com.ject.oogachaka.mission.dto.MissionUpdateRequest;
+import com.ject.oogachaka.mission.dto.MissionNotificationTarget;
+import com.ject.oogachaka.mission.enums.MissionDifficulty;
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionActionType;
+import com.ject.oogachaka.mission.enums.MissionListView;
 import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
@@ -38,11 +42,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.Optional;
+import java.util.Objects;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -83,10 +90,13 @@ public class MissionService {
     @Transactional
     public MissionResponse createMission(Long userId, MissionCreateRequest request) {
         FamilyMember member = familyService.getFamilyMemberByUserId(userId);
+        MissionDifficulty difficulty = MissionDifficulty.resolveNew(request.difficulty(), request.rewardPoint());
         LocalDate today = LocalDate.now(clock);
         if (member.getFamilyRole() == FamilyRole.CHILD) {
-            Mission mission = missionRepository.save(Mission.propose(member.getFamilyId(), userId, request.title(),
-                request.content(), today, request.endDate(), request.rewardPoint()));
+            Mission mission = Mission.propose(member.getFamilyId(), userId, request.title(),
+                request.content(), today, request.endDate(), difficulty.getRewardPoint());
+            mission.initializePolicy(request.category(), difficulty);
+            mission = missionRepository.save(mission);
             recordAndPublishEvent(mission, userId, MissionActionType.REGISTRATION_REQUESTED);
             return MissionResponse.from(mission);
         }
@@ -96,8 +106,10 @@ public class MissionService {
         if (childId == null || !familyService.listUserIds(member.getFamilyId(), FamilyRole.CHILD).contains(childId)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        Mission mission = missionRepository.save(Mission.create(member.getFamilyId(), userId, childId, request.title(),
-            request.content(), today, request.endDate(), request.rewardPoint()));
+        Mission mission = Mission.create(member.getFamilyId(), userId, childId, request.title(),
+            request.content(), today, request.endDate(), difficulty.getRewardPoint());
+        mission.initializePolicy(request.category(), difficulty);
+        mission = missionRepository.save(mission);
         recordAndPublishEvent(mission, userId, MissionActionType.CREATED);
         return MissionResponse.from(mission);
     }
@@ -106,9 +118,12 @@ public class MissionService {
     public MissionResponse decideRegistration(Long userId, Long missionId, MissionDecisionRequest request) {
         Mission mission = validateParentDecisionAndLockMission(userId, missionId, request);
         if (request.approved()) {
-            mission.approveRegistration(LocalDate.now(clock));
+            mission.approveRegistration(LocalDate.now(clock), userId, request.difficulty());
             recordAndPublishEvent(mission, userId, MissionActionType.REGISTRATION_APPROVED);
         } else {
+            if (request.difficulty() != null) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
+            }
             mission.rejectRegistration();
             recordAndPublishEvent(mission, userId, MissionActionType.REGISTRATION_REJECTED, request.message());
         }
@@ -119,23 +134,25 @@ public class MissionService {
     public MissionResponse resubmitRegistration(Long userId, Long missionId, MissionCreateRequest request) {
         Mission mission = getMissionForAssignedChild(userId, missionId);
         mission.resubmitRegistration(request.title(), request.content(), LocalDate.now(clock), request.endDate(),
-            request.rewardPoint());
+            request.category(), request.difficulty(), request.rewardPoint());
         recordAndPublishEvent(mission, userId, MissionActionType.REGISTRATION_RESUBMITTED);
         return MissionResponse.from(mission);
     }
 
     @Transactional
     public MissionResponse requestCompletion(Long userId, Long missionId, MissionCompletionRequest request) {
-        return requestCompletion(userId, missionId, request.message(), request.imageUrl(), null);
+        return requestCompletion(userId, missionId, request.message(), request.imageUrl(), null, request.expectedConditionVersion());
     }
 
     @Transactional
     public MissionResponse requestCompletion(Long userId, Long missionId, MissionCompletionUploadRequest request, MultipartFile file) {
-        return requestCompletion(userId, missionId, request.message(), null, file);
+        return requestCompletion(userId, missionId, request.message(), null, file, request.expectedConditionVersion());
     }
 
-    private MissionResponse requestCompletion(Long userId, Long missionId, String message, String imageUrl, MultipartFile file) {
+    private MissionResponse requestCompletion(Long userId, Long missionId, String message, String imageUrl, MultipartFile file,
+        Long expectedConditionVersion) {
         Mission mission = getMissionForAssignedChild(userId, missionId);
+        mission.validateConditionVersion(expectedConditionVersion);
         if (ImageUrls.isProtected(imageUrl)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
@@ -153,6 +170,9 @@ public class MissionService {
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public MissionResponse decideCompletion(Long userId, Long missionId, MissionDecisionRequest request) {
         Mission mission = validateParentDecisionAndLockMission(userId, missionId, request);
+        if (request.difficulty() != null) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
         if (request.approved()) {
             mission.approveCompletion();
             if (mission.getRewardPoint() > 0) {
@@ -168,20 +188,67 @@ public class MissionService {
         return MissionResponse.from(mission);
     }
 
-    public MissionSummaryResponse getMissionSummary(Long userId, LocalDate date) {
-        List<Mission> missions = missionRepository.findAllOnDate(getFamilyId(userId), SUMMARY_STATUSES, date.atStartOfDay());
+    public MissionSummaryResponse getMissionSummary(Long userId, MissionSearchRequest request, MissionListView view) {
+        List<Mission> missions = searchMissions(userId, request, view, SUMMARY_STATUSES);
         long completed = missions.stream().filter(mission -> mission.getStatus() == MissionStatus.COMPLETED).count();
         return new MissionSummaryResponse(missions.size(), completed, missions.size() - completed);
     }
 
-    public List<MissionResponse> listMissions(Long userId, MissionSearchRequest request) {
-        // 날짜별 목록이라 날짜는 필수다.
-        if (request.date() == null) {
-            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+    @Transactional
+    public MissionResponse updateMission(Long userId, Long missionId, MissionUpdateRequest request) {
+        Mission mission = getMissionForAssignedParent(userId, missionId);
+        validateNoCompletionHistory(missionId);
+        mission.updateBeforeFirstCompletion(request.title(), request.content(), request.endDate(), request.category(),
+            request.difficulty(), request.rewardPoint());
+        return MissionResponse.from(mission);
+    }
+
+    @Transactional
+    public void deleteMission(Long userId, Long missionId) {
+        Mission mission = getMissionForAssignedParent(userId, missionId);
+        validateNoCompletionHistory(missionId);
+        mission.deleteBeforeFirstCompletion(LocalDateTime.now(clock));
+    }
+
+    private Mission getMissionForAssignedParent(Long userId, Long missionId) {
+        FamilyMember member = familyService.getFamilyMemberByUserId(userId);
+        if (member.getFamilyRole() != FamilyRole.PARENT) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
         }
-        return missionRepository.findAllOnDate(getFamilyId(userId), request.statusesOr(LIST_STATUSES),
-                request.date().atStartOfDay()).stream()
-            .map(MissionResponse::from)
+        Mission mission = getFamilyMissionForUpdate(member.getFamilyId(), missionId);
+        if (!userId.equals(mission.getAssignedParentId())) {
+            throw new BusinessException(ErrorCode.FORBIDDEN);
+        }
+        return mission;
+    }
+
+    // 상태나 신규 표식만으로 과거 인증을 놓치지 않도록 기존 이력도 같은 미션 잠금 안에서 확인한다.
+    private void validateNoCompletionHistory(Long missionId) {
+        if (missionHistoryRepository.existsByMissionIdAndActionTypeIn(missionId, COMPLETION_REQUESTS)) {
+            throw new BusinessException(ErrorCode.MISSION_INVALID_STATUS);
+        }
+    }
+
+    // 전송 직전 상태만 짧게 읽는다. 원 트랜잭션의 AFTER_COMMIT 경계와 분리하고 반환 전에 연결을 반환한다.
+    // 판단 전에 커밋된 삭제는 제외한다. 판단 이후 삭제와 실제 외부 전송 사이에는 한 건이 나갈 수 있다.
+    @Transactional(readOnly = true, propagation = Propagation.REQUIRES_NEW)
+    public Optional<MissionNotificationTarget> findNotificationTarget(Long missionId, boolean deadlineOnly) {
+        return missionRepository.findById(missionId).filter(mission -> mission.getDeletedAt() == null)
+            .filter(mission -> !deadlineOnly || (LocalDate.now(clock).atStartOfDay().equals(mission.getEndAt())
+                && (mission.getStatus() == MissionStatus.TODO || mission.getStatus() == MissionStatus.REJECTED)))
+            .map(MissionNotificationTarget::from);
+    }
+
+    public List<MissionResponse> listMissions(Long userId, MissionSearchRequest request, MissionListView view) {
+        return searchMissions(userId, request, view, LIST_STATUSES).stream().map(MissionResponse::from).toList();
+    }
+
+    private List<Mission> searchMissions(Long userId, MissionSearchRequest request, MissionListView view,
+        Collection<MissionStatus> defaultStatuses) {
+        LocalDateTime date = request.date() == null ? null : request.date().atStartOfDay();
+        LocalDate today = LocalDate.now(clock);
+        return missionRepository.findAllForList(getFamilyId(userId), request.statusesOr(defaultStatuses), date).stream()
+            .filter(mission -> view == null || view.includes(mission.getStatus(), mission.getEndDate(), today))
             .toList();
     }
 
@@ -225,14 +292,14 @@ public class MissionService {
 
     private Mission getFamilyMission(Long familyId, Long missionId) {
         return missionRepository.findById(missionId)
-            .filter(mission -> familyId.equals(mission.getFamilyId()))
+            .filter(mission -> familyId.equals(mission.getFamilyId()) && mission.getDeletedAt() == null)
             .orElseThrow(() -> new BusinessException(ErrorCode.MISSION_NOT_FOUND));
     }
 
     // 상태를 바꿀 때는 미션을 잠가, 부모 둘이 동시에 승인해 포인트가 두 번 지급되는 것을 막는다.
     private Mission getFamilyMissionForUpdate(Long familyId, Long missionId) {
         return missionRepository.findForUpdateById(missionId)
-            .filter(mission -> familyId.equals(mission.getFamilyId()))
+            .filter(mission -> familyId.equals(mission.getFamilyId()) && mission.getDeletedAt() == null)
             .orElseThrow(() -> new BusinessException(ErrorCode.MISSION_NOT_FOUND));
     }
 
@@ -280,7 +347,7 @@ public class MissionService {
         // 지정한 행동 이력이 있는 미션을 그 행동의 마지막 이력 ID 내림차순으로 다시 맞춘다.
         Map<Long, Mission> missions = missionRepository.findAllById(ids).stream()
             .collect(Collectors.toMap(Mission::getId, Function.identity()));
-        return ids.stream().map(missions::get).map(MissionResponse::from).toList();
+        return ids.stream().map(missions::get).filter(Objects::nonNull).map(MissionResponse::from).toList();
     }
 
     private Map<Long, User> getUsersById(Collection<Long> userIds) {

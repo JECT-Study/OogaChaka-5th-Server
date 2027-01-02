@@ -3,6 +3,7 @@ package com.ject.oogachaka.notification.service;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.mission.event.MissionEvent;
+import com.ject.oogachaka.mission.service.MissionService;
 import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
@@ -21,10 +22,16 @@ public class MissionPushListener {
     private final UserService userService;
     private final FamilyService familyService;
     private final PushService pushService;
+    private final MissionService missionService;
 
     @Async("pushExecutor")
     @TransactionalEventListener
     public void onMissionEvent(MissionEvent event) {
+        missionService.findNotificationTarget(event.missionId(), false).ifPresent(target ->
+            sendEvent(new MissionEvent(event.action(), target.missionId(), target.familyId(), target.childUserId(), target.missionTitle())));
+    }
+
+    private void sendEvent(MissionEvent event) {
         Long missionId = event.missionId();
         String title = event.missionTitle();
         switch (event.action()) {

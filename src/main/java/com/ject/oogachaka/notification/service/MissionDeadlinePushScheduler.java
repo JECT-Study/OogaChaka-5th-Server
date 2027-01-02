@@ -19,8 +19,9 @@ public class MissionDeadlinePushScheduler {
     @Scheduled(cron = "0 0 19 * * *", zone = TimeConfig.ZONE)
     public void sendDeadlineReminders() {
         for (Mission mission : missionService.listMissionsDueToday()) {
-            pushService.sendToUsers(List.of(mission.getAssignedChildId()),
-                PushNotification.missionDeadlineApproaching(mission.getId()));
+            missionService.findNotificationTarget(mission.getId(), true).ifPresent(target ->
+                pushService.sendToUsers(List.of(target.childUserId()),
+                    PushNotification.missionDeadlineApproaching(target.missionId())));
         }
     }
 }

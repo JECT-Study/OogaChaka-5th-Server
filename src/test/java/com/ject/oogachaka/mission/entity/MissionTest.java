@@ -68,14 +68,15 @@ class MissionTest {
         LocalDate newStartDate = START_DATE.plusDays(1);
         LocalDate newEndDate = END_DATE.plusDays(1);
 
-        mission.resubmitRegistration("동화책 읽기", "두 권 읽기", newStartDate, newEndDate, 20);
+        mission.resubmitRegistration("동화책 읽기", "두 권 읽기", newStartDate, newEndDate, null,
+            com.ject.oogachaka.mission.enums.MissionDifficulty.MEDIUM, 300L);
 
         assertThat(mission.getStatus()).isEqualTo(MissionStatus.PROPOSED);
         assertThat(mission.getTitle()).isEqualTo("동화책 읽기");
         assertThat(mission.getContent()).isEqualTo("두 권 읽기");
         assertThat(mission.getStartAt()).isEqualTo(newStartDate.atStartOfDay());
         assertThat(mission.getEndAt()).isEqualTo(newEndDate.atStartOfDay());
-        assertThat(mission.getRewardPoint()).isEqualTo(20);
+        assertThat(mission.getRewardPoint()).isEqualTo(300);
     }
 
     // 이틀 전에 요청한 미션을 승인하면 시작일이 승인한 날로 바뀌고,
@@ -83,13 +84,13 @@ class MissionTest {
     @Test
     void 등록을_승인하면_시작일이_승인한_날이_되고_종료일이_지난_요청은_승인할_수_없다() {
         Mission mission = Mission.propose(1L, 3L, "책 읽기", "한 권 읽기", START_DATE, END_DATE, 10);
-        mission.approveRegistration(END_DATE);
+        mission.approveRegistration(END_DATE, 2L, null);
 
         assertThat(mission.getStatus()).isEqualTo(MissionStatus.TODO);
         assertThat(mission.getStartDate()).isEqualTo(END_DATE);
 
         Mission expired = Mission.propose(1L, 3L, "책 읽기", "한 권 읽기", START_DATE, END_DATE, 10);
-        assertThatThrownBy(() -> expired.approveRegistration(END_DATE.plusDays(1)))
+        assertThatThrownBy(() -> expired.approveRegistration(END_DATE.plusDays(1), 2L, null))
             .isInstanceOfSatisfying(BusinessException.class,
                 ex -> assertThat(ex.getErrorCode()).isEqualTo(ErrorCode.INVALID_SCHEDULE_TIME));
         assertThat(expired.getStatus()).isEqualTo(MissionStatus.PROPOSED);
