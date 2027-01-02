@@ -193,12 +193,14 @@ public interface MissionControllerDocs {
 
     @Operation(summary = "완료 인증 승인·반려",
         description = "같은 가족의 부모가 VERIFICATION_REQUESTED를 처음 승인하면 COMPLETED가 되고 담당 자녀에게 포인트·적립 이력과 설정된 경험치를 한 번 지급한다. "
-            + "0점은 포인트 이력 없이 경험치만 지급한다. 저장된 약속 금액을 사용하며 선택지 표로 재계산하지 않는다. difficulty 입력은 허용하지 않는다. "
-            + "캐릭터 누락은 404 CHARACTER_NOT_FOUND이며 상태·이력·보상은 모두 롤백된다. 반려하면 REJECTED가 된다. "
-            + "자녀는 403 FORBIDDEN, 미션을 찾을 수 없으면 404 MISSION_NOT_FOUND, 상태 충돌은 409 MISSION_INVALID_STATUS, 사유 누락은 400 INVALID_REQUEST다. "
-            + "예: {approved:true} → COMPLETED와 저장 보상 한 번 지급; 같은 승인을 다시 보내면 409다. "
-            + "응답 유실은 상세의 COMPLETED와 포인트 내역을 확인하고, 409를 무조건 반복하지 않는다. 롤백된 실패는 원인을 해결한 뒤 같은 승인으로 재시도한다.",
+            + "0점은 포인트 이력 없이 경험치만 지급한다. 캐릭터 누락은 404 CHARACTER_NOT_FOUND이며 상태·이력·보상은 모두 롤백된다. 반려하면 REJECTED가 된다. "
+            + "자녀는 403 FORBIDDEN, 미션을 찾을 수 없으면 404 MISSION_NOT_FOUND, 상태 충돌은 409 MISSION_INVALID_STATUS, 사유 누락은 400 INVALID_REQUEST다.",
         security = @SecurityRequirement(name = OpenApiConfig.BEARER))
+    @io.swagger.v3.oas.annotations.responses.ApiResponse(responseCode = "200", useReturnTypeSchema = true,
+        description = "저장된 약속 금액을 사용하며 선택지 표로 재계산하지 않는다. difficulty 입력은 허용하지 않는다. "
+            + "예: {approved:true} → COMPLETED와 저장 보상 한 번 지급; 같은 승인을 다시 보내면 409다. "
+            + "응답 유실은 상세의 COMPLETED와 포인트 내역을 확인하고, 409를 무조건 반복하지 않는다. "
+            + "롤백된 실패는 원인을 해결한 뒤 같은 승인으로 재시도한다.")
     ApiResponse<MissionResponse> decideCompletion(Long userId, Long id, MissionDecisionRequest request);
 
     @Operation(summary = "미션 요약",
