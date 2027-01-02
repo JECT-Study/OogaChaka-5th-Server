@@ -23,6 +23,7 @@ import com.ject.oogachaka.mission.enums.MissionDifficulty;
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionActionType;
+import com.ject.oogachaka.mission.enums.MissionListView;
 import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
@@ -187,8 +188,8 @@ public class MissionService {
         return MissionResponse.from(mission);
     }
 
-    public MissionSummaryResponse getMissionSummary(Long userId, LocalDate date) {
-        List<Mission> missions = missionRepository.findAllOnDate(getFamilyId(userId), SUMMARY_STATUSES, date.atStartOfDay());
+    public MissionSummaryResponse getMissionSummary(Long userId, MissionSearchRequest request, MissionListView view) {
+        List<Mission> missions = searchMissions(userId, request, view, SUMMARY_STATUSES);
         long completed = missions.stream().filter(mission -> mission.getStatus() == MissionStatus.COMPLETED).count();
         return new MissionSummaryResponse(missions.size(), completed, missions.size() - completed);
     }
@@ -238,14 +239,16 @@ public class MissionService {
             .map(MissionNotificationTarget::from);
     }
 
-    public List<MissionResponse> listMissions(Long userId, MissionSearchRequest request) {
-        // 날짜별 목록이라 날짜는 필수다.
-        if (request.date() == null) {
-            throw new BusinessException(ErrorCode.INVALID_REQUEST);
-        }
-        return missionRepository.findAllOnDate(getFamilyId(userId), request.statusesOr(LIST_STATUSES),
-                request.date().atStartOfDay()).stream()
-            .map(MissionResponse::from)
+    public List<MissionResponse> listMissions(Long userId, MissionSearchRequest request, MissionListView view) {
+        return searchMissions(userId, request, view, LIST_STATUSES).stream().map(MissionResponse::from).toList();
+    }
+
+    private List<Mission> searchMissions(Long userId, MissionSearchRequest request, MissionListView view,
+        Collection<MissionStatus> defaultStatuses) {
+        LocalDateTime date = request.date() == null ? null : request.date().atStartOfDay();
+        LocalDate today = LocalDate.now(clock);
+        return missionRepository.findAllForList(getFamilyId(userId), request.statusesOr(defaultStatuses), date).stream()
+            .filter(mission -> view == null || view.includes(mission.getStatus(), mission.getEndDate(), today))
             .toList();
     }
 

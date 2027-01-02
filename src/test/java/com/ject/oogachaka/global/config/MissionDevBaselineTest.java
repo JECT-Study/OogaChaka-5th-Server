@@ -32,6 +32,21 @@ class MissionDevBaselineTest {
     @TempDir Path temporary;
     enum Shape { FRESH, BEFORE12, SEED, COMPLETE, TABLE, EVENT, ROUTINE, TRIGGER, HIDDEN, QUERY_ERROR, CLOSE_ERROR }
 
+    // 선택적 기능의 실제 발견은 별도 결합 회귀에서 유지한다. 이 대역은 기존 34 이미지의 범위만 고정한다.
+    private static ClassLoader baselineImageLoader() {
+        var excluded = Set.of("db/migration/" + MissionMigrationContract.ACCOUNT.script(),
+            "db/migration/" + MissionMigrationContract.TIMELINE.script(),
+            "com/ject/oogachaka/mission/timeline/MissionTimelineCapability.class");
+        return new ClassLoader(MissionDevBaselineTest.class.getClassLoader()) {
+            @Override public java.net.URL getResource(String name) {
+                return excluded.contains(name) ? null : super.getResource(name);
+            }
+            @Override public Enumeration<java.net.URL> getResources(String name) throws java.io.IOException {
+                return excluded.contains(name) ? Collections.emptyEnumeration() : super.getResources(name);
+            }
+        };
+    }
+
     private boolean actualDevBaseline() throws Exception {
         Path empty = Files.createTempFile(temporary, "personal-", ".properties");
         boolean[] actual = {false};
@@ -84,6 +99,37 @@ class MissionDevBaselineTest {
             assertThat(probe.probe()).contains("\"state\":\"" + expected + "\"");
             app.start(); verify(app.flyway).migrate(); verify(app.flyway, never()).baseline();
             assertThat(app.writes.get()).isZero();
+        }
+    }
+
+    // 기본 baseline 회귀는 V15 이전 이미지 입력이다. 결합 클래스패스는 별도 정합 입력으로 검사한다.
+    @Test void 현재_이미지의_선택적_이관_목록은_실제_리소스와_함께_검사한다() throws Exception {
+        var loader = getClass().getClassLoader();
+        var app = new Harness(Shape.FRESH, actualDevBaseline(), loader);
+        var probe = new Harness(Shape.FRESH, false, loader);
+        assertThat(app.inspect()).isEqualTo("fresh");
+        assertThat(probe.probe()).contains("\"state\":\"fresh\"");
+        app.start();
+        verify(app.flyway).migrate();
+        verify(app.flyway, never()).baseline();
+        assertThat(app.writes.get()).isZero();
+    }
+
+    @Test void 현재_이미지와_해석_목록의_V15_불일치는_첫_쓰기_전에_거절한다() throws Exception {
+        var loader = getClass().getClassLoader();
+        for (boolean deployProbe : List.of(false, true)) {
+            var harness = new Harness(Shape.FRESH, actualDevBaseline(), loader);
+            var inconsistent = new ArrayList<>(MissionMigrationContract.PREDECESSORS);
+            if (loader.getResource("db/migration/" + MissionMigrationContract.TIMELINE.script()) == null) {
+                inconsistent.add(MissionMigrationContract.ACCOUNT);
+                inconsistent.add(MissionMigrationContract.TIMELINE);
+            }
+            var inconsistentMigrations = inconsistent.stream()
+                .map(MissionMigrationFixtures::resolved).toArray(MigrationInfo[]::new);
+            when(harness.readonly.info().all()).thenReturn(inconsistentMigrations);
+            if (deployProbe) assertThatThrownBy(harness::probe).isInstanceOf(IllegalStateException.class);
+            else assertThatThrownBy(harness::start).isInstanceOf(IllegalStateException.class);
+            harness.noWrites();
         }
     }
 
@@ -178,8 +224,11 @@ class MissionDevBaselineTest {
         final AtomicInteger writes = new AtomicInteger();
         final AtomicInteger applicationGrantQueries = new AtomicInteger(), migrationGrantQueries = new AtomicInteger();
         Harness(Shape shape, boolean baseline) throws Exception {
+            this(shape, baseline, baselineImageLoader());
+        }
+        Harness(Shape shape, boolean baseline, ClassLoader imageLoader) throws Exception {
             this.shape = shape;
-            configuration = new FluentConfiguration(getClass().getClassLoader()).dataSource(migration).baselineOnMigrate(baseline);
+            configuration = new FluentConfiguration(imageLoader).dataSource(migration).baselineOnMigrate(baseline);
             when(application.getConnection()).thenAnswer(i -> connection(false));
             when(migration.getConnection()).thenAnswer(i -> connection(true));
             when(flyway.getConfiguration()).thenReturn(configuration);
@@ -188,7 +237,11 @@ class MissionDevBaselineTest {
             var validation = new ValidateResult("12.4.0", "fixture", null, true, 0, List.of(), List.of());
             when(readonly.validateWithResult()).thenReturn(validation);
             var info = mock(MigrationInfoService.class);
-            MigrationInfo[] required = MissionMigrationContract.PREDECESSORS.stream().map(MissionMigrationFixtures::resolved).toArray(MigrationInfo[]::new);
+            var resolved = new ArrayList<>(MissionMigrationContract.PREDECESSORS);
+            for (var optional : List.of(MissionMigrationContract.ACCOUNT, MissionMigrationContract.TIMELINE)) {
+                if (imageLoader.getResource("db/migration/" + optional.script()) != null) resolved.add(optional);
+            }
+            MigrationInfo[] required = resolved.stream().map(MissionMigrationFixtures::resolved).toArray(MigrationInfo[]::new);
             when(info.all()).thenReturn(required); when(readonly.info()).thenReturn(info);
         }
         String inspect() throws Exception {

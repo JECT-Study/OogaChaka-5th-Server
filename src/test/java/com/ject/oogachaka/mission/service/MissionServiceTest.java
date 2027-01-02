@@ -33,6 +33,7 @@ import com.ject.oogachaka.mission.dto.MissionUpdateRequest;
 import com.ject.oogachaka.mission.entity.Mission;
 import com.ject.oogachaka.mission.entity.MissionHistory;
 import com.ject.oogachaka.mission.enums.MissionActionType;
+import com.ject.oogachaka.mission.enums.MissionListView;
 import com.ject.oogachaka.mission.enums.MissionStatus;
 import com.ject.oogachaka.mission.event.MissionEvent;
 import com.ject.oogachaka.mission.repository.MissionHistoryRepository;
@@ -323,30 +324,51 @@ class MissionServiceTest {
         Mission completed = todoMission(12L);
         completed.requestCompletion();
         completed.approveCompletion();
-        when(missionRepository.findAllOnDate(FAMILY, Set.of(MissionStatus.TODO, MissionStatus.VERIFICATION_REQUESTED,
+        when(missionRepository.findAllForList(FAMILY, Set.of(MissionStatus.TODO, MissionStatus.VERIFICATION_REQUESTED,
             MissionStatus.REJECTED, MissionStatus.COMPLETED), DATE.atStartOfDay()))
             .thenReturn(List.of(todoMission(MISSION), completed));
-        when(missionRepository.findAllOnDate(FAMILY, Set.of(MissionStatus.PROPOSED, MissionStatus.TODO,
+        when(missionRepository.findAllForList(FAMILY, Set.of(MissionStatus.PROPOSED, MissionStatus.TODO,
             MissionStatus.VERIFICATION_REQUESTED, MissionStatus.REJECTED, MissionStatus.COMPLETED), DATE.atStartOfDay()))
             .thenReturn(List.of(todoMission(MISSION), proposal(11L, DATE, DATE), completed));
 
-        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, null))).extracting(MissionResponse::missionId)
+        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, null), null)).extracting(MissionResponse::missionId)
             .containsExactly(MISSION, 11L, 12L);
-        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, List.of()))).extracting(MissionResponse::missionId)
+        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, List.of()), null)).extracting(MissionResponse::missionId)
             .containsExactly(MISSION, 11L, 12L);
-        assertThat(service.getMissionSummary(CHILD, DATE)).isEqualTo(new MissionSummaryResponse(2, 1, 1));
+        assertThat(service.getMissionSummary(CHILD, new MissionSearchRequest(DATE, null), null)).isEqualTo(new MissionSummaryResponse(2, 1, 1));
     }
 
-    // 날짜별 목록에 상태를 보내면 그 상태로만 조회하고, 날짜가 없으면 조회하지 않고 INVALID_REQUEST로 거절한다.
+    // 날짜와 저장 상태를 지정하면 기존처럼 그 조건으로 조회한다.
     @Test
-    void 날짜별_목록은_보낸_상태로_조회하고_날짜가_없으면_거절한다() {
+    void 날짜별_목록은_보낸_저장_상태로_조회한다() {
         stubRequester(CHILD, FamilyRole.CHILD);
-        when(missionRepository.findAllOnDate(FAMILY, List.of(MissionStatus.COMPLETED), DATE.atStartOfDay()))
+        when(missionRepository.findAllForList(FAMILY, List.of(MissionStatus.COMPLETED), DATE.atStartOfDay()))
             .thenReturn(List.of(todoMission(MISSION)));
 
-        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, List.of(MissionStatus.COMPLETED))))
+        assertThat(service.listMissions(CHILD, new MissionSearchRequest(DATE, List.of(MissionStatus.COMPLETED)), null))
             .extracting(MissionResponse::missionId).containsExactly(MISSION);
-        assertError(() -> service.listMissions(CHILD, new MissionSearchRequest(null, List.of())), ErrorCode.INVALID_REQUEST);
+    }
+
+    // 과거 날짜를 조회해도 화면 분류는 한국 오늘 날짜를 쓴다. 마감 다음 날 자정에 TODO만 종료로 옮긴다.
+    @ParameterizedTest
+    @CsvSource({"2026-11-22T14:59:59Z, 2", "2026-11-22T15:00:00Z, 1"})
+    void 화면_분류는_요청_날짜가_아닌_한국_자정에_바뀐다(Instant instant, int activeCount) {
+        service = new MissionService(missionRepository, historyRepository, userService, familyService, events,
+            Clock.fixed(instant, new TimeConfig().clock().getZone()), imageService, pointService, characterService);
+        stubRequester(CHILD, FamilyRole.CHILD);
+        Mission todo = todoMission(10L);
+        Mission pending = todoMission(11L);
+        pending.requestCompletion();
+        MissionSearchRequest request = new MissionSearchRequest(DATE.minusDays(1), List.of(MissionStatus.TODO,
+            MissionStatus.VERIFICATION_REQUESTED));
+        when(missionRepository.findAllForList(FAMILY, request.statuses(), DATE.minusDays(1).atStartOfDay()))
+            .thenReturn(List.of(todo, pending));
+
+        assertThat(service.listMissions(CHILD, request, MissionListView.IN_PROGRESS)).hasSize(activeCount);
+        assertThat(service.getMissionSummary(CHILD, request, MissionListView.IN_PROGRESS))
+            .isEqualTo(new MissionSummaryResponse(activeCount, 0, activeCount));
+        assertThat(todo.getStatus()).isEqualTo(MissionStatus.TODO);
+        assertThat(pending.getStatus()).isEqualTo(MissionStatus.VERIFICATION_REQUESTED);
     }
 
     // 조건 없이 인증 목록을 조회하면 모든 상태·날짜로 조회하고, 미션 조회 순서가 달라도 마지막 인증 요청이 최근인 순서를 유지한다.

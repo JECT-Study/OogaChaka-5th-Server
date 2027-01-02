@@ -13,9 +13,9 @@ import com.ject.oogachaka.mission.dto.MissionSearchRequest;
 import com.ject.oogachaka.mission.dto.MissionSummaryResponse;
 import com.ject.oogachaka.mission.dto.MissionUpdateRequest;
 import com.ject.oogachaka.mission.dto.MissionPolicyResponse;
+import com.ject.oogachaka.mission.enums.MissionListView;
 import com.ject.oogachaka.mission.service.MissionService;
 import jakarta.validation.Valid;
-import java.time.LocalDate;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -94,14 +94,14 @@ public class MissionController implements MissionControllerDocs {
 
     @GetMapping("/summary")
     public ApiResponse<MissionSummaryResponse> getMissionSummary(@AuthenticationPrincipal Long userId,
-        @RequestParam LocalDate date) {
-        return ApiResponse.success(missionService.getMissionSummary(userId, date));
+        MissionSearchRequest request, @RequestParam(required = false) MissionListView view) {
+        return ApiResponse.success(missionService.getMissionSummary(userId, request, view));
     }
 
     @GetMapping
     public ApiResponse<List<MissionResponse>> listMissions(@AuthenticationPrincipal Long userId,
-        MissionSearchRequest request) {
-        return ApiResponse.success(missionService.listMissions(userId, request));
+        MissionSearchRequest request, @RequestParam(required = false) MissionListView view) {
+        return ApiResponse.success(missionService.listMissions(userId, request, view));
     }
 
     @GetMapping("/registration-requests")

@@ -546,8 +546,8 @@ class MissionRewardIntegrationTest extends MySqlIntegrationTest {
         assertError(() -> missionService.deleteMission(family.otherParent(), id), ErrorCode.FORBIDDEN);
         missionService.deleteMission(family.parent(), id);
 
-        assertThat(missionService.listMissions(family.parent(), new MissionSearchRequest(today, null))).isEmpty();
-        assertThat(missionService.getMissionSummary(family.parent(), today).total()).isZero();
+        assertThat(missionService.listMissions(family.parent(), new MissionSearchRequest(today, null), null)).isEmpty();
+        assertThat(missionService.getMissionSummary(family.parent(), new MissionSearchRequest(today, null), null).total()).isZero();
         assertThat(missionService.listRegistrationRequests(family.parent(), new MissionSearchRequest(null, null))).isEmpty();
         assertThat(missionService.listCompletionRequests(family.parent(), new MissionSearchRequest(null, null))).isEmpty();
         assertThat(missionService.listMissionsDueToday()).noneMatch(mission -> mission.getId().equals(id));
