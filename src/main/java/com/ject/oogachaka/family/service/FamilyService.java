@@ -1,5 +1,6 @@
 package com.ject.oogachaka.family.service;
 
+import com.ject.oogachaka.character.service.ChildCharacterInitializer;
 import com.ject.oogachaka.family.dto.FamilyCreateRequest;
 import com.ject.oogachaka.family.dto.FamilyInviteCodeResponse;
 import com.ject.oogachaka.family.dto.FamilyMemberResponse;
@@ -29,6 +30,7 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -42,6 +44,7 @@ public class FamilyService {
     private final FamilyRepository familyRepository;
     private final InviteCodeStore inviteCodeStore;
     private final ImageService imageService;
+    private final ChildCharacterInitializer childCharacterInitializer;
 
     public Optional<FamilyRole> findFamilyRole(Long userId) {
         return familyMemberRepository.findByUserId(userId).map(FamilyMember::getFamilyRole);
@@ -55,12 +58,13 @@ public class FamilyService {
             .orElse(List.of());
     }
 
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request) {
         return createFamily(userId, request, null);
     }
 
-    @Transactional
+    // 캐릭터 생성의 사용자 → 캐릭터 잠금 조회가 다른 자녀의 빈 인덱스 범위를 잠그지 않게 한다.
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request, MultipartFile file) {
         User user = userService.getUser(userId);
         if (familyMemberRepository.existsByUserId(userId)) {
@@ -87,6 +91,7 @@ public class FamilyService {
 
         User childUser = userService.createChildUser(request.childNickname(), request.childProfileImageUrl());
         FamilyMember child = familyMemberRepository.save(FamilyMember.create(family.getId(), childUser.getId(), FamilyRole.CHILD));
+        childCharacterInitializer.initialize(childUser.getId());
         if (file != null) {
             childUser.updateProfileImage(imageService.store(userId, file));
             // 이미지 저장·연결 실패는 Redis 초대코드를 만들기 전에 확인한다.

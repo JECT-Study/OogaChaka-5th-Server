@@ -96,6 +96,8 @@ class CharacterServiceTest {
     @Mock
     private EntityManager entityManager;
     @Mock
+    private ChildCharacterInitializer childCharacterInitializer;
+    @Mock
     private SessionImplementor session;
     @Mock
     private PersistenceContext persistenceContext;
@@ -134,7 +136,7 @@ class CharacterServiceTest {
         gachaProperties = new CharacterGachaProperties();
         characterService = new CharacterService(characterRepository, characterInventoryRepository, characterEquipmentRepository,
             characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties(),
-            gachaProperties, fixedRandom, entityManager);
+            gachaProperties, fixedRandom, entityManager, childCharacterInitializer);
     }
 
     // 자녀의 첫 캐릭터는 알과 경험치 0으로 만든다.
@@ -239,7 +241,7 @@ class CharacterServiceTest {
     void 실제_난수로도_미션_경험치는_범위를_벗어나지_않는다() {
         characterService = new CharacterService(characterRepository, characterInventoryRepository, characterEquipmentRepository,
             characterItemRepository, pointService, userService, familyService, idempotencyService, new CharacterExpProperties(),
-            new CharacterGachaProperties(), RandomGenerator.getDefault(), entityManager);
+            new CharacterGachaProperties(), RandomGenerator.getDefault(), entityManager, childCharacterInitializer);
         Character egg = character(0, GrowthStage.EGG);
         givenManagedCharacter(null);
         when(characterRepository.findByUserIdForUpdate(3L)).thenReturn(List.of(egg));

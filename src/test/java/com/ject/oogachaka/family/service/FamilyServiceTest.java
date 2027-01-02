@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.ject.oogachaka.family.dto.FamilyCreateRequest;
+import com.ject.oogachaka.character.service.ChildCharacterInitializer;
 import com.ject.oogachaka.family.dto.FamilyInviteCodeResponse;
 import com.ject.oogachaka.family.dto.FamilyMemberResponse;
 import com.ject.oogachaka.family.dto.FamilyResponse;
@@ -61,6 +62,9 @@ class FamilyServiceTest {
 
     @Mock
     private InviteCodeStore inviteCodeStore;
+
+    @Mock
+    private ChildCharacterInitializer childCharacterInitializer;
 
     @InjectMocks
     private FamilyService service;
@@ -173,6 +177,7 @@ class FamilyServiceTest {
 
         FamilyResponse response = service.createFamily(7L, REQUEST);
 
+        verify(childCharacterInitializer).initialize(8L);
         ArgumentCaptor<FamilyMember> savedMembers = ArgumentCaptor.forClass(FamilyMember.class);
         verify(familyMemberRepository, times(2)).save(savedMembers.capture());
         assertThat(savedMembers.getAllValues()).satisfiesExactly(parent -> {

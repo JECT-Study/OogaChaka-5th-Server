@@ -87,6 +87,7 @@ public class CharacterService {
     private final CharacterGachaProperties characterGachaProperties;
     private final RandomGenerator characterExpRandom;
     private final EntityManager entityManager;
+    private final ChildCharacterInitializer childCharacterInitializer;
 
     /**
      * 자녀의 첫 캐릭터를 만든다. 사용자 행 잠금으로 같은 사용자의 생성 요청을 직렬화하고, 잠금 조회로 먼저 커밋된 캐릭터를 확인한다.
@@ -273,6 +274,7 @@ public class CharacterService {
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ExpIncreaseResult grantMissionExp(Long userId) {
+        childCharacterInitializer.initialize(userId);
         return increaseExp(userId, characterExpProperties.rollMissionExp(characterExpRandom));
     }
 
