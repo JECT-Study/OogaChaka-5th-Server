@@ -30,8 +30,8 @@ import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
-import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.web.multipart.MultipartFile;
 
 @Service
@@ -62,6 +62,7 @@ public class FamilyService {
         return createFamily(userId, request, null);
     }
 
+    // 캐릭터 생성의 사용자 → 캐릭터 잠금 조회가 다른 자녀의 빈 인덱스 범위를 잠그지 않게 한다.
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public FamilyResponse createFamily(Long userId, FamilyCreateRequest request, MultipartFile file) {
         User user = userService.lockAvailableUser(userId);
