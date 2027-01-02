@@ -54,6 +54,7 @@ public enum ErrorCode {
     EQUIP_SLOT_MISMATCH(HttpStatus.CONFLICT, "EQUIP_SLOT_MISMATCH", "소품의 장착 부위와 요청한 슬롯이 다릅니다."),
     CHARACTER_OR_ITEM_NOT_FOUND(HttpStatus.NOT_FOUND, "CHARACTER_OR_ITEM_NOT_FOUND", "캐릭터 또는 소품을 찾을 수 없습니다."),
     ITEM_ALREADY_OWNED(HttpStatus.CONFLICT, "ITEM_ALREADY_OWNED", "이미 보유한 소품입니다."),
+    NO_DRAWABLE_CHARACTER_ITEM(HttpStatus.CONFLICT, "NO_DRAWABLE_CHARACTER_ITEM", "뽑을 수 있는 캐릭터 소품이 없습니다."),
 
     INVALID_PRODUCT_REQUEST(HttpStatus.BAD_REQUEST, "INVALID_PRODUCT_REQUEST", "상품 정보가 올바르지 않습니다."),
     INVALID_IMAGE(HttpStatus.BAD_REQUEST, "INVALID_IMAGE", "이미지 파일이 올바르지 않습니다."),

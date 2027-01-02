@@ -1,5 +1,6 @@
 package com.ject.oogachaka.character.controller;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -14,10 +15,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.ject.oogachaka.character.dto.CharacterCreateResponse;
 import com.ject.oogachaka.character.dto.CharacterDetailResponse;
+import com.ject.oogachaka.character.dto.CharacterGachaResponse;
 import com.ject.oogachaka.character.dto.CharacterNameResponse;
 import com.ject.oogachaka.character.dto.CharacterPurchaseResponse;
 import com.ject.oogachaka.character.dto.EquipmentResponse;
 import com.ject.oogachaka.character.dto.GrowthResponse;
+import com.ject.oogachaka.character.enums.EquipSlot;
 import com.ject.oogachaka.character.service.CharacterService;
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.exception.GlobalExceptionHandler;
@@ -39,7 +42,7 @@ import org.springframework.security.web.method.annotation.AuthenticationPrincipa
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
-/** 캐릭터 API의 상태 코드, Location, 해제 204를 검증한다. 서비스는 목 객체다. */
+/** 캐릭터 API의 상태 코드, Location, 해제 204, 가챠 응답 계약을 검증한다. 서비스는 목 객체다. */
 @ExtendWith(MockitoExtension.class)
 class CharacterControllerTest {
 
@@ -208,6 +211,69 @@ class CharacterControllerTest {
             .andExpect(jsonPath("$.data.remainingPoints").value(700));
     }
 
+    // 가챠는 멱등 키 없이도 201과 인벤토리 Location, CREATED 코드, 화면이 쓰는 소품·포인트 필드를 반환한다. 시각은 UTC 오프셋이다.
+    @Test
+    void 가챠는_멱등_키_없이도_201과_뽑은_소품을_반환한다() throws Exception {
+        when(characterService.draw(3L, null)).thenReturn(gachaResponse());
+
+        mvc.perform(post("/api/v1/character-items/gacha"))
+            .andExpect(status().isCreated())
+            .andExpect(header().string("Location", "/api/v1/characters/me/inventory"))
+            .andExpect(jsonPath("$.code").value("CREATED"))
+            .andExpect(jsonPath("$.data.inventoryId").value(501))
+            .andExpect(jsonPath("$.data.itemId").value(203))
+            .andExpect(jsonPath("$.data.name").value("별 머리띠"))
+            .andExpect(jsonPath("$.data.description").isEmpty())
+            .andExpect(jsonPath("$.data.imageUrl").value("/api/v1/images/character-items/203"))
+            .andExpect(jsonPath("$.data.equipSlot").value("ACCESSORY"))
+            .andExpect(jsonPath("$.data.spentPoints").value(100))
+            .andExpect(jsonPath("$.data.remainingPoints").value(400))
+            .andExpect(jsonPath("$.data.drawnAt").value("2026-10-29T13:30:00Z"));
+    }
+
+    // 멱등 키 헤더는 그대로 서비스에 넘기고 같은 201 응답을 반환한다.
+    @Test
+    void 가챠는_멱등_키를_서비스에_넘긴다() throws Exception {
+        when(characterService.draw(3L, "11111111-1111-1111-1111-111111111111")).thenReturn(gachaResponse());
+
+        mvc.perform(post("/api/v1/character-items/gacha").header("Idempotency-Key", "11111111-1111-1111-1111-111111111111"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.data.itemId").value(203));
+    }
+
+    // 설명과 이미지 URL이 없는 소품을 뽑으면 두 필드를 생략하지 않고 null로 내려준다.
+    @Test
+    void 가챠는_설명과_이미지가_없으면_null로_반환한다() throws Exception {
+        when(characterService.draw(3L, null)).thenReturn(new CharacterGachaResponse(501L, 203L, "별 머리띠", null, null,
+            EquipSlot.ACCESSORY, 100, 400, OffsetDateTime.parse("2026-10-29T13:30:00Z")));
+
+        mvc.perform(post("/api/v1/character-items/gacha"))
+            .andExpect(status().isCreated())
+            .andExpect(jsonPath("$.data.description").value(nullValue()))
+            .andExpect(jsonPath("$.data.imageUrl").value(nullValue()))
+            .andExpect(jsonPath("$.data.itemId").value(203));
+    }
+
+    // 가챠 실패는 ErrorCode의 상태로 응답한다. 부모 403, 캐릭터 없음 404, 뽑을 소품 없음 409다.
+    @Test
+    void 가챠_실패는_오류_코드의_상태로_응답한다() throws Exception {
+        when(characterService.draw(3L, null)).thenThrow(
+            new BusinessException(ErrorCode.FORBIDDEN),
+            new BusinessException(ErrorCode.CHARACTER_NOT_FOUND),
+            new BusinessException(ErrorCode.NO_DRAWABLE_CHARACTER_ITEM));
+
+        mvc.perform(post("/api/v1/character-items/gacha"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        mvc.perform(post("/api/v1/character-items/gacha"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.code").value("CHARACTER_NOT_FOUND"));
+        mvc.perform(post("/api/v1/character-items/gacha"))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.code").value("NO_DRAWABLE_CHARACTER_ITEM"))
+            .andExpect(jsonPath("$.message").value("뽑을 수 있는 캐릭터 소품이 없습니다."));
+    }
+
     // 보유 목록이 비어도 200과 빈 items다.
     @Test
     void 빈_인벤토리는_200이다() throws Exception {
@@ -217,5 +283,10 @@ class CharacterControllerTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$.data.items").isEmpty())
             .andExpect(jsonPath("$.data.totalElements").value(0));
+    }
+
+    private static CharacterGachaResponse gachaResponse() {
+        return new CharacterGachaResponse(501L, 203L, "별 머리띠", null, "/api/v1/images/character-items/203",
+            EquipSlot.ACCESSORY, 100, 400, OffsetDateTime.parse("2026-10-29T13:30:00Z"));
     }
 }

@@ -39,10 +39,12 @@ public class PointHist extends BaseCreatedEntity {
     @Column(nullable = false)
     private long amount;
 
-    @Enumerated(EnumType.STRING)
-    @JdbcTypeCode(SqlTypes.VARCHAR)
-    @Column(length = 30)
-    private PointReason reason;
+    /**
+     * 저장된 사유 문자열 그대로다. 쓰기는 항상 PointReason 이름을 넣는다.
+     * enum으로 매핑하지 않아 이 버전이 모르는 사유(이후 버전이 남긴 행)가 있어도 이력 조회가 실패하지 않는다.
+     */
+    @Column(name = "reason", length = 30)
+    private String reasonCode;
 
     @Enumerated(EnumType.STRING)
     @JdbcTypeCode(SqlTypes.VARCHAR)
@@ -60,10 +62,23 @@ public class PointHist extends BaseCreatedEntity {
         return PointHist.builder()
             .userId(userId)
             .amount(amount)
-            .reason(reason)
+            .reasonCode(reason == null ? null : reason.name())
             .pointReferenceType(pointReferenceType)
             .pointReferenceId(pointReferenceId)
             .afterPoint(afterPoint)
             .build();
+    }
+
+    /** 알려진 사유면 enum을, 없거나 이 버전이 모르는 사유면 null을 돌려준다. 원문은 getReasonCode()로 읽는다. */
+    public PointReason getReason() {
+        if (reasonCode == null) {
+            return null;
+        }
+        for (PointReason candidate : PointReason.values()) {
+            if (candidate.name().equals(reasonCode)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 }

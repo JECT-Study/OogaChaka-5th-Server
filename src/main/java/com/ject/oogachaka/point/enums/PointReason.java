@@ -10,6 +10,9 @@ public enum PointReason {
     /** 캐릭터 소품 구매 */
     CHARACTER_PURCHASE,
 
+    /** 캐릭터 소품 가챠 뽑기 */
+    CHARACTER_GACHA,
+
     /** 가족 마켓 상품 구매 */
     MARKET_PURCHASE
 }
