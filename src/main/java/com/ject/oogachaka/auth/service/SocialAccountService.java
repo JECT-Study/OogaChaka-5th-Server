@@ -3,11 +3,20 @@ package com.ject.oogachaka.auth.service;
 import com.ject.oogachaka.auth.entity.SocialAccount;
 import com.ject.oogachaka.auth.enums.AuthProvider;
 import com.ject.oogachaka.auth.repository.SocialAccountRepository;
+import com.ject.oogachaka.global.exception.BusinessException;
+import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.service.UserService;
+import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
+import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -24,16 +33,37 @@ public class SocialAccountService {
     private final UserService userService;
 
     // 기존 계정이면 그 사용자를 반환하고, 없으면 사용자+소셜 계정을 함께 생성
-    @Transactional
+    @Transactional(isolation = Isolation.READ_COMMITTED)
     public SocialAccountResult findOrCreate(AuthProvider provider, String hash, String nickname, String email) {
         Optional<SocialAccount> socialAccountOptional = socialAccountRepository.findByAuthProviderAndProviderUserIdHash(provider, hash);
         if (socialAccountOptional.isPresent()) {
-            return new SocialAccountResult(socialAccountOptional.get().getUserId(), false);
+            Long userId = socialAccountOptional.get().getUserId();
+            // 조회 후 탈퇴가 먼저 커밋됐으면 이전 계정을 반환하지 않고 새 로그인 절차를 요구한다.
+            if (!userService.lockUser(userId).isAvailable()) {
+                throw new BusinessException(ErrorCode.CONFLICT);
+            }
+            return new SocialAccountResult(userId, false);
         }
 
         Long userId = userService.createUser(createNickname(nickname)).getId();
-        socialAccountRepository.save(SocialAccount.create(userId, provider, hash, email));
+        try {
+            socialAccountRepository.saveAndFlush(SocialAccount.create(userId, provider, hash, email));
+        } catch (DataIntegrityViolationException exception) {
+            if (exception.getCause() instanceof ConstraintViolationException violation
+                && violation.getKind() == ConstraintKind.UNIQUE
+                && ("uk_social_account_provider_user".equals(violation.getConstraintName())
+                    || "social_account.uk_social_account_provider_user".equals(violation.getConstraintName()))) {
+                throw new BusinessException(ErrorCode.DUPLICATE_USER);
+            }
+            throw exception;
+        }
         return new SocialAccountResult(userId, true);
+    }
+
+    /** 사용자 중지·푸시 무효화와 동일 트랜잭션에서 로그인 연결만 종료한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void retireForUsers(Collection<Long> userIds) {
+        socialAccountRepository.retireForUsers(userIds, LocalDateTime.now());
     }
 
     private String createNickname(String nickname) {

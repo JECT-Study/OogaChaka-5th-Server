@@ -4,6 +4,7 @@ import com.ject.oogachaka.auth.security.AuthRequestMatchers;
 import com.ject.oogachaka.auth.security.JsonSecurityHandler;
 import com.ject.oogachaka.auth.security.JwtAuthenticationFilter;
 import com.ject.oogachaka.auth.token.JwtTokenProvider;
+import com.ject.oogachaka.user.service.UserService;
 import java.util.List;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -22,7 +23,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 public class SecurityConfig {
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider tokens, JsonSecurityHandler errorHandler)
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, JwtTokenProvider tokens, JsonSecurityHandler errorHandler, UserService userService)
         throws Exception {
         return http.csrf(AbstractHttpConfigurer::disable)
             .logout(AbstractHttpConfigurer::disable)
@@ -34,7 +35,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/swagger-ui.html", "/api/swagger-ui/**", "/api/v3/api-docs/**").permitAll()
                 .requestMatchers("/api/**").authenticated()
                 .anyRequest().permitAll())
-            .addFilterBefore(new JwtAuthenticationFilter(tokens, errorHandler), UsernamePasswordAuthenticationFilter.class)
+            .addFilterBefore(new JwtAuthenticationFilter(tokens, errorHandler, userService), UsernamePasswordAuthenticationFilter.class)
             .build();
     }
 

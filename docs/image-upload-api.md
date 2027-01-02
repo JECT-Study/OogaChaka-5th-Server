@@ -61,6 +61,7 @@ imageElement.src = objectUrl;
 - 빈 파일은 400, 최대 크기는 **5,242,880바이트(5 MiB), 포함**이다. 파일 또는 전체 multipart 크기 초과는 413 `IMAGE_TOO_LARGE`다.
 - 전체 multipart 한도는 6,291,456바이트(파일 한도 + JSON·헤더 여유 1 MiB)다. 실제 request JSON 필드의 길이 검증은 그대로 적용한다.
 - 실제 디코딩한 형식과 선언된 Content-Type이 달라지거나, 손상·위장된 이미지이면 400 `INVALID_REQUEST`다. 허용하지 않는 Content-Type은 415 `UNSUPPORTED_MEDIA_TYPE`다.
+- JSON `request` 파트의 Content-Type도 `application/json`이어야 한다. 파트 형식 누락·미지원은 415이고, 파트 자체가 없거나 JSON이 깨지면 400이다.
 - 가로·세로 각각 1~4096픽셀이다. 헤더에서 크기를 먼저 확인하고 실제 픽셀 디코딩도 검증한다. 원본 바이트를 재인코딩하지 않는다.
 - 인증되지 않은 요청은 401, 역할·담당자 실패는 기존 403, 다른 가족/없는 미션은 기존 404, 미션 상태 충돌은 기존 409다.
 - `GET /api/v1/images/{id}`는 PNG/JPEG 원본 바이트·검증된 `Content-Type`·`Content-Length`·`Content-Disposition: inline`·`X-Content-Type-Options: nosniff`·`Cache-Control: no-store, private`를 반환한다. 오류는 기존 공통 JSON 형식이다.
@@ -104,3 +105,8 @@ V11은 `image_file`(메타데이터), `image_content`(본문)와 `users.profile_
 일반 회귀 검사는 `./gradlew test --no-daemon --max-workers=1`다. 실제 이미지 fixture는 `src/test/resources/images/`에 있다(직접 생성한 PNG/JPEG, large.png는 64 KiB 초과).
 multipart 파트 바인딩은 설치된 Spring Framework 7.0.10(Boot 4.1.2)의 `@RequestPart`/`MultipartFile`을 사용한다.
 참고: [Spring Framework 7.0 multipart 문서](https://docs.spring.io/spring-framework/reference/7.0/web/webmvc/mvc-controller/ann-methods/multipart-forms.html).
+
+
+## 부모의 자녀 프로필 변경
+
+현재 같은 가족의 이용 가능한 부모는 `PATCH /api/v1/families/me/children/{id}`에서 자녀 사용자 ID를 대상으로 닉네임·사진을 각각 또는 함께 변경한다. JSON의 생략 필드는 유지하고 명시한 null·공란은 400이다. multipart는 필수 JSON `request`와 PNG/JPEG `file`을 받으며 URL·파일 동시 지정은 400이다. file의 미지원 Content-Type은 415, 지원하는 PNG/JPEG의 손상·실제 형식 불일치는 400으로 구분한다. 사진 초기화·자녀 삭제는 지원하지 않는다. 실패 시 두 값을 함께 보존하며 가족 재조회 뒤 필요한 필드만 재시도한다. [입력별 계약](account-withdrawal.md)을 참고한다.

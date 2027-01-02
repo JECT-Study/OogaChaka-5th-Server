@@ -47,11 +47,14 @@ class FamilyControllerTest {
     @Mock
     private TokenService tokens;
 
+    @Mock
+    private com.ject.oogachaka.user.service.UserProfileService profiles;
+
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
-        mvc = MockMvcBuilders.standaloneSetup(new FamilyController(service, tokens))
+        mvc = MockMvcBuilders.standaloneSetup(new FamilyController(service, tokens, profiles))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler(), new ApiResponseStatusAdvice()).build();
         SecurityContextHolder.getContext().setAuthentication(

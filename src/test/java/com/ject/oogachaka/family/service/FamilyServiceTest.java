@@ -18,8 +18,8 @@ import com.ject.oogachaka.family.entity.FamilyMember;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.repository.FamilyMemberRepository;
 import com.ject.oogachaka.family.repository.FamilyRepository;
-import com.ject.oogachaka.family.repository.InviteCodeStore;
 import com.ject.oogachaka.family.repository.InviteCodeStore.InviteCode;
+import com.ject.oogachaka.family.repository.InviteCodeStore;
 import com.ject.oogachaka.global.exception.BusinessException;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import com.ject.oogachaka.user.entity.User;
@@ -29,13 +29,13 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
-import org.hibernate.exception.ConstraintViolationException;
 import org.hibernate.exception.ConstraintViolationException.ConstraintKind;
+import org.hibernate.exception.ConstraintViolationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -104,7 +104,7 @@ class FamilyServiceTest {
     // 이미 구성원이 있는 사용자가 가족 생성을 요청하면 FAMILY_ALREADY_JOINED로 거절한다.
     @Test
     void 이미_가족에_속하면_생성하지_않는다() {
-        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
+        when(userService.lockAvailableUser(7L)).thenReturn(user(7L, "우가"));
         when(familyMemberRepository.existsByUserId(7L)).thenReturn(true);
 
         assertThatThrownBy(() -> service.createFamily(7L, REQUEST))
@@ -154,7 +154,7 @@ class FamilyServiceTest {
     @Test
     void 부모와_자녀를_같은_가족에_등록하고_초대코드를_반환한다() {
         LocalDateTime createdAt = LocalDateTime.parse("2026-11-24T05:00:00");
-        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
+        when(userService.lockAvailableUser(7L)).thenReturn(user(7L, "우가"));
         User child = User.createChild("차카", "https://example.com/child.png");
         ReflectionTestUtils.setField(child, "id", 8L);
         when(userService.createChildUser("차카", "https://example.com/child.png")).thenReturn(child);
@@ -276,7 +276,9 @@ class FamilyServiceTest {
             child.connect(previousConnection);
         }
         when(inviteCodeStore.consume("K7MP2Q")).thenReturn(Optional.of(5L));
+        when(familyRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(Family.create()));
         when(familyMemberRepository.findAllByFamilyIdAndFamilyRole(5L, FamilyRole.CHILD)).thenReturn(List.of(child));
+        when(userService.lockUser(43L)).thenReturn(user(43L, "차카"));
 
         ChildJoinResult result = service.joinAsChild(" k7Mp2q ");
 
@@ -303,6 +305,7 @@ class FamilyServiceTest {
     @Test
     void 코드가_가리키는_가족에_자녀가_없으면_입장을_거절한다() {
         when(inviteCodeStore.consume("K7MP2Q")).thenReturn(Optional.of(5L));
+        when(familyRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(Family.create()));
         when(familyMemberRepository.findAllByFamilyIdAndFamilyRole(5L, FamilyRole.CHILD)).thenReturn(List.of());
 
         assertThatThrownBy(() -> service.joinAsChild("K7MP2Q"))
@@ -334,6 +337,7 @@ class FamilyServiceTest {
     // 부모가 재발급을 요청하면 부모 구성원의 가족 ID로 발급한 코드와 만료 시각을 반환한다.
     @Test
     void 부모에게_새_초대코드와_만료_시각을_반환한다() {
+        when(familyRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(Family.create()));
         when(familyMemberRepository.findByUserId(7L)).thenReturn(Optional.of(member(21L, 5L, 7L, FamilyRole.PARENT)));
         when(inviteCodeStore.issue(5L)).thenReturn(INVITE_CODE);
 
@@ -344,7 +348,7 @@ class FamilyServiceTest {
     }
 
     private void stubParentCreation() {
-        when(userService.getUser(7L)).thenReturn(user(7L, "우가"));
+        when(userService.lockAvailableUser(7L)).thenReturn(user(7L, "우가"));
         Family family = Family.create();
         ReflectionTestUtils.setField(family, "id", 5L);
         ReflectionTestUtils.setField(family, "createdAt", LocalDateTime.parse("2026-11-24T05:00:00"));

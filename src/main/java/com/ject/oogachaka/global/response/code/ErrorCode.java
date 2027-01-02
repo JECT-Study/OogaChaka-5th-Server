@@ -29,6 +29,9 @@ public enum ErrorCode {
     USER_NOT_FOUND(HttpStatus.NOT_FOUND, "USER_NOT_FOUND", "존재하지 않는 사용자입니다."),
     DUPLICATE_USER(HttpStatus.CONFLICT, "DUPLICATE_USER", "중복된 사용자입니다."),
 
+    ACCOUNT_WITHDRAWAL_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "ACCOUNT_WITHDRAWAL_UNAVAILABLE",
+        "회원 탈퇴를 일시적으로 이용할 수 없습니다. 잠시 후 내 프로필을 확인하고 최종 확인 뒤 다시 시도해 주세요."),
+
     INVALID_SCHEDULE_TIME(HttpStatus.BAD_REQUEST, "INVALID_SCHEDULE_TIME", "올바르지 않은 일정 시간입니다."),
 
     FAMILY_ALREADY_JOINED(HttpStatus.CONFLICT, "FAMILY_ALREADY_JOINED", "이미 가족에 속한 사용자입니다."),

@@ -24,8 +24,8 @@ import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.global.config.CorsProperties;
 import com.ject.oogachaka.global.config.SecurityConfig;
 import com.ject.oogachaka.global.controller.HealthController;
-import com.ject.oogachaka.global.exception.GlobalExceptionHandler;
 import com.ject.oogachaka.global.exception.BusinessException;
+import com.ject.oogachaka.global.exception.GlobalExceptionHandler;
 import com.ject.oogachaka.global.response.ApiResponse;
 import com.ject.oogachaka.global.response.code.ErrorCode;
 import java.time.Instant;
@@ -66,6 +66,10 @@ class AuthSecurityWebMvcTest {
     private TokenService tokens;
     @MockitoBean
     private FamilyService familyService;
+    @MockitoBean
+    private com.ject.oogachaka.user.service.UserService userService;
+    @MockitoBean
+    private com.ject.oogachaka.user.service.UserProfileService userProfileService;
 
     // 인증 헤더 없이 배포 상태를 조회하면 JWT 검증 없이 200을 반환한다.
     @Test

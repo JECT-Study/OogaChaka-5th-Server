@@ -39,13 +39,31 @@ public class UserService {
         return userRepository.findById(userId).orElseThrow(() -> new BusinessException(ErrorCode.USER_NOT_FOUND));
     }
 
+    /** 모든 기기의 access·refresh가 공유하는 DB 이용 자격이다. 없는 ID도 인증 실패로 처리한다. */
+    public void requireAvailable(Long userId) {
+        User user = userRepository.findById(userId).orElse(null);
+        if (user == null || !user.isAvailable()) {
+            throw new BusinessException(ErrorCode.AUTH_TOKEN_INVALID);
+        }
+    }
+
+    /** 발급·갱신·등록이 탈퇴 커밋 뒤에 이용 권한을 되살리지 못하도록 같은 사용자 행을 잠근다. */
+    @Transactional
+    public User lockAvailableUser(Long userId) {
+        User user = lockUser(userId);
+        if (!user.isAvailable()) {
+            throw new BusinessException(ErrorCode.AUTH_TOKEN_INVALID);
+        }
+        return user;
+    }
+
     public UserPushPreferenceResponse getPushPreference(Long userId) {
         return UserPushPreferenceResponse.from(getUser(userId));
     }
 
     @Transactional
     public UserPushPreferenceResponse updatePushPreference(Long userId, UserPushPreferenceRequest request) {
-        User user = getUser(userId);
+        User user = lockAvailableUser(userId);
         user.updatePushEnabled(request.enabled());
         return UserPushPreferenceResponse.from(user);
     }

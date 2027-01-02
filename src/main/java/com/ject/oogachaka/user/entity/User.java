@@ -8,6 +8,7 @@ import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import java.time.LocalDateTime;
 import lombok.*;
 import org.hibernate.annotations.DynamicUpdate;
 
@@ -41,6 +42,21 @@ public class User extends BaseTimeEntity {
 
     @Column(length = 36, unique = true)
     private String profileImageId;
+
+    /** null이면 이용 가능하다. 탈퇴해도 계정과 기존 기록은 삭제하지 않는다. */
+    @Column
+    private LocalDateTime deactivatedAt;
+
+    public boolean isAvailable() {
+        return deactivatedAt == null;
+    }
+
+    public void deactivate(LocalDateTime now) {
+        if (deactivatedAt == null) {
+            deactivatedAt = now;
+            pushEnabled = false;
+        }
+    }
 
     public static User create(String nickname) {
         return User.builder()

@@ -1,5 +1,6 @@
 package com.ject.oogachaka.user.service;
 
+import com.ject.oogachaka.family.dto.ChildProfileUpdateRequest;
 import com.ject.oogachaka.family.enums.FamilyRole;
 import com.ject.oogachaka.family.service.FamilyService;
 import com.ject.oogachaka.global.exception.BusinessException;
@@ -36,22 +37,36 @@ public class UserProfileService {
 
     @Transactional
     public UserProfileResponse updateMyProfile(Long userId, UserProfileUpdateRequest request, MultipartFile file) {
-        User user = userService.lockUser(userId);
+        User user = userService.lockAvailableUser(userId);
         FamilyRole familyRole = familyService.findFamilyRole(userId).orElse(null);
         if (familyRole == FamilyRole.CHILD) {
             throw new BusinessException(ErrorCode.FORBIDDEN);
         }
-        if (ImageUrls.isProtected(request.profileImageUrl()) || (file != null && request.profileImageUrl() != null)) {
+        return updateProfile(userId, user, familyRole, request.nickname(), request.profileImageUrl(), file);
+    }
+
+    @Transactional
+    public UserProfileResponse updateChildProfile(Long parentUserId, Long childUserId,
+        ChildProfileUpdateRequest request, MultipartFile file) {
+        User child = familyService.lockChildForProfileUpdate(parentUserId, childUserId);
+        return updateProfile(parentUserId, child, FamilyRole.CHILD,
+            request.getNickname(), request.getProfileImageUrl(), file);
+    }
+
+    private UserProfileResponse updateProfile(Long ownerUserId, User user, FamilyRole role,
+        String nickname, String profileImageUrl, MultipartFile file) {
+        if (ImageUrls.isProtected(profileImageUrl) || (file != null && profileImageUrl != null)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         String previousImageId = user.getProfileImageId();
-        user.updateProfile(request.nickname(), request.profileImageUrl());
-        if (file != null) {
-            user.updateProfileImage(imageService.store(userId, file));
+        String newImageId = file == null ? null : imageService.store(ownerUserId, file);
+        user.updateProfile(nickname, profileImageUrl);
+        if (newImageId != null) {
+            user.updateProfileImage(newImageId);
         }
         if (previousImageId != null && !previousImageId.equals(user.getProfileImageId())) {
             imageService.deleteIfUnlinked(previousImageId);
         }
-        return UserProfileResponse.of(user, familyRole);
+        return UserProfileResponse.of(user, role);
     }
 }

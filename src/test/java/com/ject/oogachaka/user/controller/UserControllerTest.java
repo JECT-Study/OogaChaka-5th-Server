@@ -34,11 +34,14 @@ class UserControllerTest {
     @Mock
     private UserProfileService service;
 
+    @Mock
+    private com.ject.oogachaka.user.service.UserWithdrawalService withdrawal;
+
     private MockMvc mvc;
 
     @BeforeEach
     void setUp() {
-        mvc = MockMvcBuilders.standaloneSetup(new UserController(service))
+        mvc = MockMvcBuilders.standaloneSetup(new UserController(service, withdrawal))
             .setCustomArgumentResolvers(new AuthenticationPrincipalArgumentResolver())
             .setControllerAdvice(new GlobalExceptionHandler()).build();
         SecurityContextHolder.getContext().setAuthentication(

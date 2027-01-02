@@ -9,6 +9,8 @@ RUN mkdir -p /app/data/market-images && chown -R 10001:10001 /app/data
 
 USER 10001:10001
 
+LABEL com.ject.oogachaka.account-policy="withdrawal-v1"
+
 EXPOSE 8080
 
 ENTRYPOINT ["java", "-jar", "/app/app.jar"]
